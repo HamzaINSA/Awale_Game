@@ -1,0 +1,46 @@
+#ifndef CLIENT_MGR_H
+#define CLIENT_MGR_H
+
+#include "net.h"
+#include "protocol.h"
+
+/* Table of connected clients: a FIXED array, no malloc (see the architecture decisions).
+ * 20 because the reply to LIST must fit in one line of MAX_LINE bytes (checked at
+ * compile time in server.c). */
+#define MAX_CLIENTS 20
+
+typedef enum {
+    CS_FREE = 0,            /* unused slot                                  */
+    CS_CONNECTED,           /* socket open, no username yet                 */
+    CS_LOGGED_IN            /* in the lobby                                 */
+    /* later: CS_IN_GAME */
+} client_state_t;
+
+typedef struct {
+    int            fd;                      /* socket, -1 when the slot is free          */
+    client_state_t state;
+    int            dead;                    /* marked for removal, swept after the loop  */
+    char           name[MAX_USERNAME + 1];
+    line_buf_t     in;                      /* bytes received, not yet cut into lines   */
+} client_t;
+
+typedef struct {
+    client_t slots[MAX_CLIENTS];
+} client_table_t;
+
+void clients_init(client_table_t *t);
+
+/* Takes a free slot for the new connection `fd` (state CS_CONNECTED).
+ * Returns NULL if the table is full (the caller closes fd). */
+client_t *clients_add(client_table_t *t, int fd);
+
+/* Logged-in client with this exact username, or NULL. */
+client_t *clients_find_by_name(client_table_t *t, const char *name);
+
+/* Number of logged-in clients that are not marked dead. */
+int clients_count_logged_in(const client_table_t *t);
+
+/* THE ONE place where a client disappears: closes its socket and frees the slot. */
+void client_release(client_t *c);
+
+#endif
