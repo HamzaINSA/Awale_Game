@@ -2,7 +2,7 @@ CC = gcc
 CFLAGS = -Wall -Wextra -g -MMD -MP
 
 SOURCES_commun = awale.c net.c protocol.c
-SOURCES_server = server.c client_mgr.c
+SOURCES_server = server.c client_mgr.c game_mgr.c
 SOURCES_client = client.c
 
 OBJECTS_commun = $(SOURCES_commun:.c=.o)
@@ -11,7 +11,7 @@ OBJECTS_client = $(SOURCES_client:.c=.o)
 
 TARGET_server = server
 TARGET_client = client
-TESTS = test_awale test_net test_protocol
+TESTS = test_awale test_net test_protocol test_mgr
 
 all: $(TARGET_client) $(TARGET_server)
 
@@ -26,6 +26,7 @@ test: $(TESTS)
 	./test_awale
 	./test_net
 	./test_protocol
+	./test_mgr
 
 test_awale: test_awale.o awale.o
 	$(CC) -o $@ $^
@@ -33,7 +34,10 @@ test_awale: test_awale.o awale.o
 test_net: test_net.o net.o
 	$(CC) -o $@ $^
 
-test_protocol: test_protocol.o protocol.o
+test_protocol: test_protocol.o protocol.o awale.o
+	$(CC) -o $@ $^
+
+test_mgr: test_mgr.o game_mgr.o awale.o
 	$(CC) -o $@ $^
 
 %.o: %.c

@@ -10,9 +10,11 @@
 #include <netinet/in.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <time.h>
 #include "client_mgr.h"
 #include "net.h"
 #include "protocol.h"
+#include "game_mgr.h"
 
 #define DEFAULT_PORT 9999
 
@@ -24,6 +26,7 @@ typedef char list_fits_in_one_line[(8 + 3 + MAX_CLIENTS * (1 + MAX_USERNAME + 1 
 typedef struct {
     client_table_t clients;
     int            listen_fd;
+    game_table_t   games;
 } server_t;
 
 static volatile sig_atomic_t running = 1;       /* set to 0 by CTRL-C */
@@ -32,6 +35,14 @@ static void on_stop_signal(int sig)
 {
     (void) sig;
     running = 0;
+}
+
+static void clear_challenges(server_t *s, client_t *c){
+
+    if (c->challenged_by != -1) s->clients.slots[c->challenged_by].challenge_target = -1;
+    if (c->challenge_target != -1) s->clients.slots[c->challenge_target].challenged_by = -1;
+    c->challenged_by = -1;
+    c->challenge_target = -1;
 }
 
 static void log_msg(const char *format, ...)
@@ -69,7 +80,7 @@ static void broadcast_except(server_t *s, const client_t *except, const char *li
 {
     for (int i = 0; i < MAX_CLIENTS; i++) {
         client_t *c = &s->clients.slots[i];
-        if (c->state == CS_LOGGED_IN && !c->dead && c != except) send_to(c, line);
+        if ((c->state == CS_LOGGED_IN || c->state == CS_IN_GAME) && !c->dead && c != except) send_to(c, line);
     }
 }
 
@@ -118,10 +129,10 @@ static void cmd_list(server_t *s, client_t *c, int argc, char **argv)
 
     for (int i = 0; i < MAX_CLIENTS; i++) {
         const client_t *other = &s->clients.slots[i];
-        if (other->state != CS_LOGGED_IN || other->dead) continue;
+        if ((other->state != CS_LOGGED_IN && other->state != CS_IN_GAME) || other->dead) continue;
 
-        /* FREE for now: BUSY (in a game) will come with the games */
-        int n = snprintf(line + pos, sizeof line - pos, " %s:%s", other->name, "FREE");
+        int n = snprintf(line + pos, sizeof line - pos, " %s:%s", other->name,
+                         other->state == CS_IN_GAME ? "BUSY" : "FREE");
         if (n < 0 || (size_t) n >= sizeof line - pos) {     /* cannot happen: see list_fits_in_one_line */
             reply_error(c, PERR_MALFORMED);
             return;
@@ -138,7 +149,7 @@ static void cmd_who(server_t *s, client_t *c, int argc, char **argv)
     (void) argc;
     (void) argv;
 
-    snprintf(line, sizeof line, "OK WHO %s LOGGED_IN", c->name);
+    snprintf(line, sizeof line, "OK WHO %s %s", c->name, c->state == CS_IN_GAME ? "IN_GAME" : "LOGGED_IN");
     send_to(c, line);
 }
 
@@ -152,13 +163,188 @@ static void cmd_quit(server_t *s, client_t *c, int argc, char **argv)
     c->dead = 1;                /* swept after the loop: EVT LEFT is sent there */
 }
 
+static void cmd_challenge(server_t *s, client_t *c, int argc, char **argv){
+
+    (void) argc; 
+    client_t * challenger =  clients_find_by_name(&s->clients, argv[0]);
+    if ( challenger == NULL ) { reply_error(c, PERR_NO_SUCH_USER); return; }
+    
+    if (challenger == c)      { reply_error(c, PERR_CANNOT_CHALLENGE_YOURSELF); return; }
+    
+    if (c->challenge_target != -1) { reply_error(c, PERR_ALREADY_PENDING_CHALLENGE); return;}
+
+    if (challenger->game_id != -1) { reply_error(c, PERR_TARGET_IN_GAME); return;}
+    
+    if (challenger->challenged_by != -1) { reply_error(c, PERR_TARGET_ALREADY_PENDING_CHALLENGE); return;}
+
+
+    // enregistrer le defi des 2 cotes
+    
+    c->challenge_target = (int)(challenger - s->clients.slots);     /* the caller remembers who it challenged */
+    challenger->challenged_by = (int)(c - s->clients.slots);        /* the target remembers who challenged it */
+
+
+    char line_target[MAX_LINE];
+    char line_challenger[MAX_LINE];
+
+    snprintf(line_target, sizeof line_target, "OK CHALLENGE %s", challenger->name);
+    send_to(c , line_target);
+
+    format_challenge_evt(line_challenger, sizeof line_challenger, c->name);
+    send_to(challenger , line_challenger);
+
+}
+
+void cmd_accept(server_t *s, client_t *c, int argc, char **argv){
+
+    (void) argc;
+    (void) argv;
+
+    if (c->challenged_by == -1) { reply_error(c, PERR_NO_PENDING_CHALLENGE); return; }
+
+    // on retrouve le client
+    client_t *challenger = &s->clients.slots[c->challenged_by];
+
+    int first_player = rand() % 2;
+    game_t * newGame = games_create(&s->games, c, challenger, first_player);
+    if (newGame == NULL) {reply_error(c, PERR_SERVER_FULL); return;}
+
+    c->state = CS_IN_GAME;
+    c->game_id = newGame->game_id;
+    c->challenged_by = -1;
+
+    challenger->state = CS_IN_GAME;
+    challenger->game_id = newGame->game_id;
+    challenger->challenge_target = -1;
+
+    clear_challenges(s,c);
+    clear_challenges(s,challenger);
+
+    char line_accept[MAX_LINE];
+
+    snprintf(line_accept, sizeof line_accept, "OK ACCEPT %d", newGame->game_id);
+    send_to(c, line_accept);
+
+    char line_start[MAX_LINE];
+
+
+
+    if ( first_player == 0 ) format_start(line_start, sizeof line_start, newGame->game_id, c->name, challenger->name, c->name);
+    else format_start(line_start, sizeof line_start, newGame->game_id, c->name, challenger->name, challenger->name);
+
+    send_to(c, line_start);
+    send_to(challenger, line_start);
+
+    char line_board[MAX_LINE];
+    if( first_player == 0) format_board(line_board, sizeof line_board, newGame->game_id, newGame->game.plateau, newGame->game.score_joueurs[0], newGame->game.score_joueurs[1], c->name);
+    else format_board(line_board, sizeof line_board, newGame->game_id, newGame->game.plateau, newGame->game.score_joueurs[0], newGame->game.score_joueurs[1], challenger->name);
+
+    send_to(c,line_board);
+    send_to(challenger, line_board);
+    
+
+}
+
+void cmd_refuse(server_t *s, client_t *c, int argc, char **argv){
+
+    (void) argc;
+    (void) argv;
+
+    if (c->challenged_by == -1) { reply_error(c,PERR_NO_PENDING_CHALLENGE);return;}
+
+    client_t *challenger = &s->clients.slots[c->challenged_by];
+    send_to(c, "OK REFUSE");
+
+    char line_refuse[MAX_LINE];
+    format_refused_evt(line_refuse, sizeof line_refuse, c->name);
+    send_to(challenger, line_refuse);
+
+    c->challenged_by = -1;
+    challenger->challenge_target = -1;
+
+}
+
+/* ------------------------------------------------------------------ MOVE --- */
+
+/* Sends the current board (EVT BOARD) to both players of `g`.
+ * joueur1 owns pits 1-6 (plateau[0..5]) and is player 0 of the engine, joueur2 the other. */
+static void send_board(game_t *g)
+{
+    char        line[MAX_LINE];
+    const char *turn = (g->game.tour == 0) ? g->joueur1->name : g->joueur2->name;
+
+    if (format_board(line, sizeof line, g->game_id, g->game.plateau,
+                     g->game.score_joueurs[0], g->game.score_joueurs[1], turn) < 0) return;
+    send_to(g->joueur1, line);
+    send_to(g->joueur2, line);
+}
+
+/* The game `g` is over (statut != EN_COURS): announces the result (EVT OVER), puts both
+ * players back in the lobby and frees the game slot. */
+static void end_game(game_t *g)
+{
+    char result[MAX_USERNAME + 8];
+    char line[MAX_LINE];
+
+    if (g->game.statut == GAGNANT_0)      snprintf(result, sizeof result, "WIN %s", g->joueur1->name);
+    else if (g->game.statut == GAGNANT_1) snprintf(result, sizeof result, "WIN %s", g->joueur2->name);
+    else                                  snprintf(result, sizeof result, "DRAW");
+
+    if (format_over(line, sizeof line, g->game_id,
+                    g->game.score_joueurs[0], g->game.score_joueurs[1], result) == 0) {
+        send_to(g->joueur1, line);
+        send_to(g->joueur2, line);
+    }
+
+    g->joueur1->state = CS_LOGGED_IN;
+    g->joueur1->game_id = -1;
+    g->joueur2->state = CS_LOGGED_IN;
+    g->joueur2->game_id = -1;
+    game_release(g);                     /* must come last: it forgets the two players */
+}
+
+static void cmd_move(server_t *s, client_t *c, int argc, char **argv)
+{
+    (void) argc;
+
+    /* 1. the pit: a whole number and nothing else ("abc" or "3x" is malformed, not pit 0) */
+    char *end;
+    long  pit = strtol(argv[0], &end, 10);
+    if (*end != '\0') { reply_error(c, PERR_MALFORMED); return; }
+    if (pit < 1 || pit > 12) { reply_error(c, PERR_PIT_OUT_OF_RANGE); return; }
+
+    /* 2. the game and my number in it (the state CS_IN_GAME guarantees that both exist) */
+    game_t *g = game_find_by_id(&s->games, c->game_id);
+    if (g == NULL) { reply_error(c, PERR_NOT_IN_GAME); return; }
+    int player = (c == g->joueur1) ? 0 : 1;
+
+    /* 3. the engine checks turn, ownership, empty pit, starvation. The protocol numbers the
+     *    pits 1-12, the engine 0-11: hence the "- 1". On error the game is left untouched.
+     *    The engine codes 301-305 are the protocol codes: no translation needed. */
+    RESULTAT_COUP res = jouer_coup(&g->game, player, (int) pit - 1);
+    if (res != COUP_OK) { reply_error(c, (int) res); return; }
+
+    /* 4. success: OK to the mover, then the new board to both players */
+    char line[MAX_LINE];
+    snprintf(line, sizeof line, "OK MOVE %ld", pit);
+    send_to(c, line);
+    send_board(g);
+
+    /* 5. the move may have ended the game */
+    if (g->game.statut != EN_COURS) end_game(g);
+}
+
 /* To add a command: write its cmd_xxx() above and add ONE row here. */
 static const command_def_t commands[] = {
     /* verb     allowed states                                   min max free  handler   */
-    { "LOGIN", IN_STATE(CS_CONNECTED),                            1,  1,  0,   cmd_login },
-    { "LIST",  IN_STATE(CS_LOGGED_IN),                            0,  0,  0,   cmd_list  },
-    { "WHO",   IN_STATE(CS_LOGGED_IN),                            0,  0,  0,   cmd_who   },
-    { "QUIT",  IN_STATE(CS_CONNECTED) | IN_STATE(CS_LOGGED_IN),   0,  0,  0,   cmd_quit  },
+    { "LOGIN",     IN_STATE(CS_CONNECTED),                            1,  1,  0,   cmd_login },
+    { "LIST",      IN_STATE(CS_LOGGED_IN) | IN_STATE(CS_IN_GAME),     0,  0,  0,   cmd_list  },
+    { "WHO",       IN_STATE(CS_LOGGED_IN) | IN_STATE(CS_IN_GAME),     0,  0,  0,   cmd_who   },
+    { "QUIT",      IN_STATE(CS_CONNECTED) | IN_STATE(CS_LOGGED_IN),   0,  0,  0,   cmd_quit  },
+    { "CHALLENGE", IN_STATE(CS_LOGGED_IN),                            1,  1,  0,   cmd_challenge  },
+    { "ACCEPT", IN_STATE(CS_LOGGED_IN),                            0,  0,  0,   cmd_accept  },
+    { "REFUSE", IN_STATE(CS_LOGGED_IN),                            0,  0,  0,   cmd_refuse  },
+    { "MOVE",      IN_STATE(CS_IN_GAME),                              1,  1,  0,   cmd_move    },
 };
 
 static const command_def_t *find_command(const char *verb)
@@ -233,11 +419,12 @@ static void sweep_dead(server_t *s)
             client_t *c = &s->clients.slots[i];
             if (c->state == CS_FREE || !c->dead) continue;
 
-            int  was_logged_in = (c->state == CS_LOGGED_IN);
+            int  was_logged_in = (c->state == CS_LOGGED_IN || c->state == CS_IN_GAME);
             char name[MAX_USERNAME + 1];
             snprintf(name, sizeof name, "%s", c->name);
 
             log_msg("fd %d disconnected%s%s", c->fd, was_logged_in ? " : " : "", was_logged_in ? name : "");
+            clear_challenges(s,c);
             client_release(c);                       /* closes the socket, frees the slot */
 
             if (was_logged_in) {
@@ -308,6 +495,7 @@ int main(int argc, char **argv)
     int                port = DEFAULT_PORT;
     server_t           server;
     struct sigaction   sa;
+    
 
     if (argc > 2) {
         fprintf(stderr, "usage: %s [port]\n", argv[0]);
@@ -323,6 +511,8 @@ int main(int argc, char **argv)
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
 
+    games_init(&server.games);
+    srand(time(NULL));
     clients_init(&server.clients);
     server.listen_fd = create_server_socket(port);
     if (server.listen_fd < 0) return 1;

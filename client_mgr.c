@@ -21,6 +21,10 @@ client_t *clients_add(client_table_t *t, int fd)
             c->dead = 0;
             c->name[0] = '\0';
             line_buf_init(&c->in);
+            c->challenged_by = -1;
+            c->game_id = -1;
+            c->challenge_target = -1;
+            
             return c;
         }
     }
@@ -31,7 +35,7 @@ client_t *clients_find_by_name(client_table_t *t, const char *name)
 {
     for (int i = 0; i < MAX_CLIENTS; i++) {
         client_t *c = &t->slots[i];
-        if (c->state == CS_LOGGED_IN && strcmp(c->name, name) == 0) return c;
+        if ((c->state == CS_LOGGED_IN || c->state == CS_IN_GAME) && strcmp(c->name, name) == 0) return c;
     }
     return NULL;
 }
@@ -41,7 +45,7 @@ int clients_count_logged_in(const client_table_t *t)
     int count = 0;
 
     for (int i = 0; i < MAX_CLIENTS; i++) {
-        if (t->slots[i].state == CS_LOGGED_IN && !t->slots[i].dead) count++;
+        if ((t->slots[i].state == CS_LOGGED_IN || t->slots[i].state == CS_IN_GAME) && !t->slots[i].dead) count++;
     }
     return count;
 }

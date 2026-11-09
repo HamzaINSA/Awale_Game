@@ -71,6 +71,18 @@ static const char *error_message(int code)
         case PERR_MALFORMED:        return "malformed command";
         case PERR_WRONG_STATE:      return "command not allowed in your current state";
         case PERR_SERVER_FULL:      return "server full";
+        case PERR_NO_SUCH_USER:     return "no such user";
+        case PERR_CANNOT_CHALLENGE_YOURSELF: return "cannot challenge yourself";
+        case PERR_TARGET_IN_GAME:   return "target is already in a game";
+        case PERR_ALREADY_PENDING_CHALLENGE: return "you already have a pending challenge";
+        case PERR_TARGET_ALREADY_PENDING_CHALLENGE: return "target already has a pending challenge";
+        case PERR_NOT_YOUR_TURN: return "not your turn";
+        case PERR_PIT_OUT_OF_RANGE: return "pit out of range (1-12)";
+        case PERR_PIT_NOT_YOURS: return "this pit is not yours";
+        case PERR_PIT_EMPTY: return "pit is empty";
+        case PERR_ILLEGAL_MOVE: return "illegal move (would starve the opponent)";
+        case PERR_NOT_IN_GAME: return "you are not in a game";
+        case PERR_NO_PENDING_CHALLENGE: return "no pending challenge";
         default:                    return "error";
     }
 }
@@ -78,4 +90,78 @@ static const char *error_message(int code)
 void format_error(char *out, size_t size, int code)
 {
     snprintf(out, size, "ERR %d %s", code, error_message(code));
+}
+
+int format_board(char *out, size_t size, int game_id,const int pits[12], int score1, int score2, const char *turn_name){
+
+    size_t pos = 0;
+    
+    // 1. Debut de la ligne
+    int n = snprintf(out + pos, size - pos, "EVT BOARD %d", game_id);
+    if (n < 0 || (size_t)n >= size - pos)  return -1;
+    pos += n;
+
+    // 2. les 12 cases
+
+    for (int i = 0; i < 12; i++) {
+
+        n = snprintf(out + pos, size - pos, " %d", pits[i]);
+        if (n < 0 || (size_t)n >= size - pos)  return -1;
+        pos += n;
+    }
+
+    // 3. les scores et les nom du joueur dont c est le tour
+    n = snprintf(out + pos, size - pos, " %d %d %s", score1, score2, turn_name);
+    if (n < 0 || (size_t)n >= size - pos)  return -1;
+    pos += n;
+
+    // tout a tenu 
+    return 0;
+    
+
+
+}
+
+
+int format_challenge_evt(char *out, size_t size, const char *name){
+
+    int n = snprintf(out, size, "EVT CHALLENGE %s", name);
+    
+    if ( n < 0 || (size_t)n >= size) return -1;
+
+    return 0;
+
+}
+
+
+int format_refused_evt(char *out, size_t size, const char *name){
+
+    int n = snprintf(out, size, "EVT REFUSED %s", name);
+
+    if (n < 0 || (size_t)n >= size) return -1;
+
+    return 0;
+} 
+
+
+int format_start(char *out, size_t size, int game_id, const char *name1, const char * name2, const char * first_player){ 
+
+
+    int n = snprintf(out, size, "EVT START %d %s %s %s", game_id, name1, name2, first_player);
+
+    if ( n < 0 || (size_t)n >= size) return -1;
+
+    return 0;
+
+}
+
+
+
+int format_over(char *out, size_t size, int game_id, int score1, int score2, const char *result)
+{
+    int n = snprintf(out, size, "EVT OVER %d %d %d %s", game_id, score1, score2, result);
+
+    if (n < 0 || (size_t)n >= size) return -1;
+
+    return 0;
 }

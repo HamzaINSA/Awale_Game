@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "protocol.h"
+#include "awale.h"
 
 static int checks = 0;
 static int failures = 0;
@@ -72,22 +73,184 @@ static void test_username_and_errors(void)
     check("accent refused (ASCII only)", !is_valid_username("h\xc3\xa9ro"));
     check("colon refused (it separates name:state in LIST)", !is_valid_username("a:b"));
 
-    char out[64];
+    char out[256];
     format_error(out, sizeof out, PERR_USERNAME_TAKEN);
     check("ERR 101 text", strcmp(out, "ERR 101 username already taken") == 0);
     format_error(out, sizeof out, PERR_WRONG_STATE);
     check("ERR 403 text", strcmp(out, "ERR 403 command not allowed in your current state") == 0);
     format_error(out, sizeof out, 999);
     check("unknown code: generic text", strcmp(out, "ERR 999 error") == 0);
+    format_error(out, sizeof out, 206);
+    check("ERR 206 text", strcmp(out, "ERR 206 no pending challenge") == 0 );
     char tiny[8];
     format_error(tiny, sizeof tiny, PERR_USERNAME_TAKEN);
     check("small buffer: truncated but terminated", strlen(tiny) == 7);
+}
+
+static void test_board(void)
+{
+    printf("format_board\n");
+    char out[256];
+
+    /* new game: 4 seeds everywhere, 0-0 */
+    a_game g = creer_partie(0, 0);
+    int ret = format_board(out, sizeof out, 1, g.plateau,
+                           g.score_joueurs[0], g.score_joueurs[1], "bob");
+    check("new game: returns 0", ret == 0);
+    check("new game: exact line",
+          strcmp(out, "EVT BOARD 1 4 4 4 4 4 4 4 4 4 4 4 4 0 0 bob") == 0);
+
+    /* two-digit seeds, non-zero scores, game_id > 9 */
+    int pits[12] = {0, 12, 3, 10, 0, 1, 15, 0, 2, 0, 9, 11};
+    ret = format_board(out, sizeof out, 42, pits, 18, 7, "alice");
+    check("advanced board: returns 0", ret == 0);
+    check("advanced board: exact line",
+          strcmp(out, "EVT BOARD 42 0 12 3 10 0 1 15 0 2 0 9 11 18 7 alice") == 0);
+
+    /* buffer too small: error returned, string still terminated */
+    char tiny[16];
+    ret = format_board(tiny, sizeof tiny, 1, g.plateau, 0, 0, "bob");
+    check("small buffer: returns -1", ret == -1);
+    check("small buffer: still terminated", strlen(tiny) < sizeof tiny);
+
+    /* size 0: nothing may be written */
+    char guard[4] = "abc";
+    ret = format_board(guard, 0, 1, g.plateau, 0, 0, "bob");
+    check("size 0: returns -1", ret == -1);
+    check("size 0: buffer untouched", strcmp(guard, "abc") == 0);
+}
+
+static void test_challenge_evt(){
+
+    printf("format_challenge_evt\n");
+    
+    // exact line expected
+
+    char out[256];
+    int ret = format_challenge_evt(out, sizeof out, "Alice");
+    check("line expected: EVT CHALLENGE Alice", strcmp(out, "EVT CHALLENGE Alice") == 0);
+    check("return expected: ret = 0", ret == 0);
+
+
+    // buffer too small
+
+    char tiny[4];
+
+    ret = format_challenge_evt(tiny, sizeof(tiny), "Alibaba");
+    check("small buffer : returns -1", ret == -1);
+    check("small buffer: still terminated", strlen(tiny) < sizeof(tiny));
+
+    // nothing may be written
+
+    char guard[4] = "abc";
+    ret = format_challenge_evt(guard, 0, "alice");
+    check("size 0: returns -1", ret == -1);
+    check("size 0: buffer untouched", strcmp(guard, "abc") == 0);
+}
+
+static void test_refused_evt(void){
+
+    printf("format_refused_evt\n");
+    
+    // exact line expected
+
+    char out[256];
+    int ret = format_refused_evt(out, sizeof out, "Alice");
+    check("line expected: EVT REFUSED Alice", strcmp(out, "EVT REFUSED Alice") == 0);
+    check("return expected: ret = 0", ret == 0);
+
+
+    // buffer too small
+
+    char tiny[4];
+
+    ret = format_refused_evt(tiny, sizeof(tiny), "Alibaba");
+    check("small buffer : returns -1", ret == -1);
+    check("small buffer: still terminated", strlen(tiny) < sizeof(tiny));
+
+    // nothing may be written
+
+    char guard[4] = "abc";
+    ret = format_refused_evt(guard, 0, "alice");
+    check("size 0: returns -1", ret == -1);
+    check("size 0: buffer untouched", strcmp(guard, "abc") == 0);
+
+
+
+}
+
+
+static void test_start(void){
+
+    printf("format_start_evt\n");
+
+
+    //evrything correct
+
+
+    char out[256];
+    int ret = format_start(out, sizeof(out), 1, "ALice", "Antoine", "Alice");
+    check("expected output: ret = 0", ret == 0);
+    check("return expected", strcmp(out, "EVT START 1 ALice Antoine Alice") == 0);
+
+
+    // buffer too small
+
+
+    char tiny[4];
+
+    ret = format_start(tiny, sizeof(tiny), 1, "ALice", "Antoine", "Alice");
+    check("small buffer : returns -1", ret == -1);
+    check("small buffer: still terminated", strlen(tiny) < sizeof(tiny));
+
+    // nothing may be written
+
+    char guard[4] = "abc";
+    ret = format_start(guard,0, 1, "ALice", "Antoine", "Alice");
+    check("size 0: returns -1", ret == -1);
+    check("size 0: buffer untouched", strcmp(guard, "abc") == 0);
+
+    
+
+}
+
+
+
+static void test_over(void)
+{
+    printf("format_over\n");
+    char out[256];
+
+    int ret = format_over(out, sizeof out, 1, 25, 23, "WIN alice");
+    check("WIN: returns 0", ret == 0);
+    check("WIN: exact line", strcmp(out, "EVT OVER 1 25 23 WIN alice") == 0);
+
+    ret = format_over(out, sizeof out, 12, 24, 24, "DRAW");
+    check("DRAW: returns 0", ret == 0);
+    check("DRAW: exact line", strcmp(out, "EVT OVER 12 24 24 DRAW") == 0);
+
+    /* buffer too small: error returned, string still terminated */
+    char tiny[8];
+    ret = format_over(tiny, sizeof tiny, 1, 25, 23, "WIN alice");
+    check("small buffer: returns -1", ret == -1);
+    check("small buffer: still terminated", strlen(tiny) < sizeof tiny);
+
+    /* size 0: nothing may be written */
+    char guard[4] = "abc";
+    ret = format_over(guard, 0, 1, 25, 23, "WIN alice");
+    check("size 0: returns -1", ret == -1);
+    check("size 0: buffer untouched", strcmp(guard, "abc") == 0);
 }
 
 int main(void)
 {
     test_split();
     test_username_and_errors();
+    test_board();
+    test_challenge_evt();
+    test_refused_evt();
+    test_start();
+    test_over();
     printf("\n%d checks, %d failed: %s\n", checks, failures, failures ? "SOME TESTS FAIL" : "ALL TESTS PASS");
     return failures ? 1 : 0;
 }

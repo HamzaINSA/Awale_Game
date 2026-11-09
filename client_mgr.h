@@ -12,8 +12,8 @@
 typedef enum {
     CS_FREE = 0,            /* unused slot                                  */
     CS_CONNECTED,           /* socket open, no username yet                 */
-    CS_LOGGED_IN            /* in the lobby                                 */
-    /* later: CS_IN_GAME */
+    CS_LOGGED_IN,            /* in the lobby                                 */
+    CS_IN_GAME
 } client_state_t;
 
 typedef struct {
@@ -22,6 +22,10 @@ typedef struct {
     int            dead;                    /* marked for removal, swept after the loop  */
     char           name[MAX_USERNAME + 1];
     line_buf_t     in;                      /* bytes received, not yet cut into lines   */
+    int            challenged_by;           /* id of the player who is looking to challenge you, -1 else */
+    int            game_id;                 /* to get the game in which the player is involved, -1 else */
+    int            challenge_target;        /* id of the player who we re trying to challenge, -1 else */
+    
 } client_t;
 
 typedef struct {

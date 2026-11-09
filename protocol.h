@@ -13,6 +13,18 @@
 typedef enum {
     PERR_USERNAME_TAKEN   = 101,
     PERR_INVALID_USERNAME = 102,
+    PERR_NO_SUCH_USER = 201,
+    PERR_CANNOT_CHALLENGE_YOURSELF = 202,
+    PERR_TARGET_IN_GAME = 203,
+    PERR_ALREADY_PENDING_CHALLENGE = 204,
+    PERR_TARGET_ALREADY_PENDING_CHALLENGE = 205,
+    PERR_NO_PENDING_CHALLENGE = 206,
+    PERR_NOT_YOUR_TURN = 301,
+    PERR_PIT_OUT_OF_RANGE = 302,
+    PERR_PIT_NOT_YOURS = 303,
+    PERR_PIT_EMPTY = 304,
+    PERR_ILLEGAL_MOVE = 305,
+    PERR_NOT_IN_GAME = 306,
     PERR_LINE_TOO_LONG    = 401,
     PERR_MALFORMED        = 402,
     PERR_WRONG_STATE      = 403,
@@ -35,5 +47,24 @@ int is_valid_username(const char *name);
 
 /* Writes "ERR <code> <message>" into out (truncated if it does not fit). */
 void format_error(char *out, size_t size, int code);
+
+/* Writes "EVT BOARD ..." into out*/
+int format_board(char *out, size_t size, int game_id,const int pits[12], int score1, int score2, const char *turn_name);
+
+/* Writes "EVT CHALLENGE <from>" into out*/
+int  format_challenge_evt(char *out, size_t size, const char *name);
+
+/* Writes "EVT REFUSED <username> into out"*/
+int format_refused_evt(char *out, size_t size, const char *name);
+
+/* Writes "EVT START <game_id> <player1> <player2> <first_player>" into out*/
+int format_start(char *out, size_t size, int game_id, const char *name1, const char *name2, const char *first_player);
+
+/* Writes "EVT OVER <game_id> <score1> <score2> <result>" into out.
+ * `result` is built by the caller: "WIN <username>" or "DRAW" (ABORT comes with the disconnections).
+ * Returns 0, or -1 if it does not fit (out is then still terminated, unless size is 0). */
+int format_over(char *out, size_t size, int game_id, int score1, int score2, const char *result);
+
+
 
 #endif
