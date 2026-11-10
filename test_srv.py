@@ -220,6 +220,163 @@ def game_scenario(alice):
     return ann, ben
 
 
+class Game:
+    """What the test knows about one game. `names[0]` is player1 (pits 1-6, the one who ACCEPTED),
+    `names[1]` is player2 (pits 7-12, the challenger)."""
+
+    def __init__(self, game_id, name1, client1, name2, client2, first):
+        self.id = game_id
+        self.names = (name1, name2)
+        self.clients = {name1: client1, name2: client2}
+        self.turn = first                    # name of the player who must play next
+        self.over = None                     # (line seen by player1, line seen by player2) once finished
+        self.last_board = None               # last EVT BOARD, split into words
+        self.boards_ok = True                # every board was identical for both players and carried our id
+
+
+def start_game(challenger, cname, accepter, aname):
+    """cname challenges aname, aname accepts: returns the Game (every step is checked)."""
+    check("%s challenges %s" % (cname, aname), challenger.cmd("CHALLENGE " + aname) == "OK CHALLENGE " + aname)
+    check("%s receives EVT CHALLENGE %s" % (aname, cname), accepter.line() == "EVT CHALLENGE " + cname)
+    reply = accepter.cmd("ACCEPT")
+    accepted = (reply or "").startswith("OK ACCEPT ")
+    check("%s accepts" % aname, accepted)
+    game_id = int(reply.split()[2]) if accepted else 0
+    start, board = accepter.line(), accepter.line()
+    check("%s receives the same START and BOARD" % cname, challenger.line() == start and challenger.line() == board)
+    parts = (start or "").split()
+    check("EVT START %d %s %s <first>" % (game_id, aname, cname), parts[:5] == ["EVT", "START", str(game_id), aname, cname])
+    first = parts[5] if len(parts) == 6 else aname
+    return Game(game_id, aname, accepter, cname, challenger, first)
+
+
+def bot_move(g, rng):
+    """Plays ONE move of game g for the player whose turn it is: the first legal pit of a shuffled list.
+    Reads the reply and the board of both players, and the EVT OVER if the move ended the game.
+    Returns False if something unexpected happened (the caller stops)."""
+    me_name = g.turn
+    you_name = g.names[1] if me_name == g.names[0] else g.names[0]
+    me, you = g.clients[me_name], g.clients[you_name]
+    pits = list(range(1, 7)) if me_name == g.names[0] else list(range(7, 13))
+    rng.shuffle(pits)
+
+    for pit in pits:
+        reply = me.cmd("MOVE %d" % pit)
+        if reply == "OK MOVE %d" % pit:
+            break
+        if not (reply or "").startswith(("ERR 304", "ERR 305")):      # empty pit / starvation: try the next one
+            check("game %d: unexpected reply to MOVE %d: %r" % (g.id, pit, reply), False)
+            return False
+    else:
+        check("game %d: no legal pit although the game is not over" % g.id, False)
+        return False
+
+    b_me, b_you = me.line(), you.line()
+    g.boards_ok = g.boards_ok and b_me == b_you and (b_me or "").startswith("EVT BOARD %d " % g.id)
+    g.last_board = (b_me or "").split()
+
+    over_me, over_you = me.line(0.02), you.line(0.02)               # EVT OVER follows the board at once
+    if over_me is not None or over_you is not None:
+        g.over = (over_me, over_you)
+    else:
+        g.turn = g.last_board[-1]
+    return True
+
+
+def check_over(g):
+    """EVT OVER of a finished game: same line for both, scores of the last board, best score wins."""
+    check("game %d: both players receive the same EVT OVER" % g.id, g.over[0] == g.over[1])
+    words = (g.over[0] or "").split()
+    s1, s2 = int(g.last_board[15]), int(g.last_board[16])
+    expected = "WIN " + g.names[0] if s1 > s2 else "WIN " + g.names[1] if s2 > s1 else "DRAW"
+    check("game %d: EVT OVER with scores %d-%d and result '%s'" % (g.id, s1, s2, expected),
+          " ".join(words[:5]) == "EVT OVER %d %d %d" % (g.id, s1, s2) and " ".join(words[5:]) == expected)
+
+
+def parallel_games_scenario(alice):
+    """Two games played at the same time, move by move, to the end. When the first one ends, the
+    other must go on untouched, and the two freed players start a third game. Returns the 4 clients."""
+    import random
+    print("two games at the same time")
+    rng = random.Random(11)
+    p = [login("p%d" % i) for i in range(1, 5)]
+    for c in [alice] + p:
+        c.drain()                                        # EVT JOIN ...
+
+    game_a = start_game(p[0], "p1", p[1], "p2")
+    check("game A started: p3 and p4 receive nothing", p[2].silent(0.1) and p[3].silent(0.1))
+    game_b = start_game(p[2], "p3", p[3], "p4")
+    check("game B started: p1 and p2 receive nothing", p[0].silent(0.1) and p[1].silent(0.1))
+    check("the two games have different ids (%d, %d)" % (game_a.id, game_b.id), game_a.id != game_b.id)
+    entries = list_entries(alice.cmd("LIST"))[2]
+    check("LIST: the 4 players are BUSY", entries == {"alice:FREE", "p1:BUSY", "p2:BUSY", "p3:BUSY", "p4:BUSY"})
+
+    games = [game_a, game_b]
+    third_started = False
+    moves = 0
+    while any(g.over is None for g in games) and moves < 4000:
+        for g in list(games):
+            if g.over is not None:
+                continue
+            if not bot_move(g, rng):
+                return p
+            moves += 1
+            if g.over is None:
+                continue
+
+            check_over(g)
+            if third_started:
+                continue
+            third_started = True                         # the first game to end: look at the other one
+            for other in games:
+                if other is not g:
+                    for name in other.names:
+                        check("game %d ended: %s is still IN_GAME" % (g.id, name),
+                              other.clients[name].cmd("WHO") == "OK WHO %s IN_GAME" % name)
+            for name in g.names:
+                check("game %d ended: %s is back in the lobby" % (g.id, name),
+                      g.clients[name].cmd("WHO") == "OK WHO %s LOGGED_IN" % name)
+            third = start_game(g.clients[g.names[1]], g.names[1], g.clients[g.names[0]], g.names[0])
+            check("the third game has a new id (%d)" % third.id, third.id not in (game_a.id, game_b.id))
+            games.append(third)
+
+    check("every game ended before 4000 moves", all(g.over is not None for g in games))
+    check("all boards were identical for both players and carried the right game id",
+          all(g.boards_ok for g in games))
+    check("alice (lobby) never received any game event", alice.silent(0.2))
+    entries = list_entries(alice.cmd("LIST"))[2]
+    check("LIST: everybody FREE again", entries == {"alice:FREE", "p1:FREE", "p2:FREE", "p3:FREE", "p4:FREE"})
+    return p
+
+
+def many_games_scenario():
+    """20 clients = 10 games = every slot of the game table, with a few moves played in each."""
+    import random
+    print("10 games at the same time")
+    rng = random.Random(3)
+    names = ["m%02d" % i for i in range(20)]
+    cl = [login(n) for n in names]
+    for c in cl:
+        c.drain()
+
+    games = [start_game(cl[i], names[i], cl[i + 1], names[i + 1]) for i in range(0, 20, 2)]
+    check("10 games, 10 different ids", len({g.id for g in games}) == 10)
+    entries = list_entries(cl[0].cmd("LIST"))[2]
+    check("LIST: the 20 players are BUSY", entries == {n + ":BUSY" for n in names})
+
+    ok = True
+    for _ in range(6):                                   # 6 moves in each game, interleaved
+        for g in games:
+            if g.over is None:
+                ok = bot_move(g, rng) and ok
+    check("6 moves in each of the 10 games went fine", ok)
+    check("every board was identical for both players and carried the right game id",
+          all(g.boards_ok for g in games))
+    check("nobody received a line from another game (all clients silent)",
+          all(c.silent(0.02) for c in cl))
+    return cl
+
+
 def main():
     server = subprocess.Popen([SERVER, str(PORT)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     for _ in range(50):                      # wait until the port accepts connections
@@ -311,6 +468,11 @@ def main():
     ann.close()
     ben.close()
 
+    four = parallel_games_scenario(alice)
+    for c in four:
+        c.close()
+    time.sleep(0.3)
+
     print("capacity")
     alice.close()
     time.sleep(0.4)
@@ -333,6 +495,11 @@ def main():
     last = Client()
     check("after everybody left, a new client is accepted", last.cmd("LOGIN last") == "OK LOGIN last")
     last.close()
+
+    twenty = many_games_scenario()
+    for c in twenty:
+        c.close()
+    time.sleep(0.5)
 
     print("long names in LIST")
     many = [login(("n%02d_" % i) + "x" * 12) for i in range(20)]      # 16-character names
