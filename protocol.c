@@ -70,6 +70,7 @@ static const char *error_message(int code)
         case PERR_LINE_TOO_LONG:    return "line too long";
         case PERR_MALFORMED:        return "malformed command";
         case PERR_WRONG_STATE:      return "command not allowed in your current state";
+        case PERR_INVALID_ARGUMENT: return "invalid argument";
         case PERR_SERVER_FULL:      return "server full";
         case PERR_NO_SUCH_USER:     return "no such user";
         case PERR_CANNOT_CHALLENGE_YOURSELF: return "cannot challenge yourself";
@@ -160,6 +161,27 @@ int format_start(char *out, size_t size, int game_id, const char *name1, const c
 int format_over(char *out, size_t size, int game_id, int score1, int score2, const char *result)
 {
     int n = snprintf(out, size, "EVT OVER %d %d %d %s", game_id, score1, score2, result);
+
+    if (n < 0 || (size_t)n >= size) return -1;
+
+    return 0;
+}
+
+int is_valid_text(const char *s)
+{
+    size_t len = 0;
+
+    for (; s[len] != '\0'; len++) {
+        unsigned char ch = (unsigned char) s[len];
+        if (ch < 0x20 || ch > 0x7E) return 0;
+        if (len >= MAX_TEXT) return 0;
+    }
+    return len >= 1;
+}
+
+int format_msg_evt(char *out, size_t size, const char *from, const char *text)
+{
+    int n = snprintf(out, size, "EVT MSG %s %s", from, text);
 
     if (n < 0 || (size_t)n >= size) return -1;
 

@@ -162,7 +162,8 @@ Any command issued from the wrong state returns `ERR 403`.
   State   : LOGGED_IN, IN_GAME
   Success : OK MSG <username>
   Errors  : 201 no such user
-            404 empty message
+            404 empty message, invalid text (not 1-400 printable ASCII),
+                or message to yourself
   Event   : EVT MSG <from> <text>   sent to the recipient
   Note    : <text> is the free-text tail, spaces included.
             Works in the lobby and during a game. The recipient always knows the

@@ -163,6 +163,24 @@ static void cmd_quit(server_t *s, client_t *c, int argc, char **argv)
     c->dead = 1;                /* swept after the loop: EVT LEFT is sent there */
 }
 
+/* MSG <username> <text>: private message, in the lobby or during a game. The text is NEVER logged. */
+static void cmd_msg(server_t *s, client_t *c, int argc, char **argv)
+{
+    if (argc < 2 || !is_valid_text(argv[1])) { reply_error(c, PERR_INVALID_ARGUMENT); return; }
+
+    client_t *target = clients_find_by_name(&s->clients, argv[0]);
+    if (target == NULL) { reply_error(c, PERR_NO_SUCH_USER); return; }
+    if (target == c)    { reply_error(c, PERR_INVALID_ARGUMENT); return; }      /* no message to yourself */
+
+    char line[MAX_LINE];
+    if (format_msg_evt(line, sizeof line, c->name, argv[1]) != 0) { reply_error(c, PERR_INVALID_ARGUMENT); return; }
+
+    snprintf(line, sizeof line, "OK MSG %s", target->name);
+    send_to(c, line);
+    format_msg_evt(line, sizeof line, c->name, argv[1]);
+    send_to(target, line);
+}
+
 static void cmd_challenge(server_t *s, client_t *c, int argc, char **argv){
 
     (void) argc; 
@@ -364,6 +382,7 @@ static const command_def_t commands[] = {
     { "LIST",      IN_STATE(CS_LOGGED_IN) | IN_STATE(CS_IN_GAME),     0,  0,  0,   cmd_list  },
     { "WHO",       IN_STATE(CS_LOGGED_IN) | IN_STATE(CS_IN_GAME),     0,  0,  0,   cmd_who   },
     { "QUIT",      IN_STATE(CS_CONNECTED) | IN_STATE(CS_LOGGED_IN) | IN_STATE(CS_IN_GAME),   0,  0,  0,   cmd_quit  },
+    { "MSG",       IN_STATE(CS_LOGGED_IN) | IN_STATE(CS_IN_GAME),     1,  2,  1,   cmd_msg   },
     { "CHALLENGE", IN_STATE(CS_LOGGED_IN),                            1,  1,  0,   cmd_challenge  },
     { "ACCEPT", IN_STATE(CS_LOGGED_IN),                            0,  0,  0,   cmd_accept  },
     { "REFUSE", IN_STATE(CS_LOGGED_IN),                            0,  0,  0,   cmd_refuse  },

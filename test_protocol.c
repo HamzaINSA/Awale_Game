@@ -242,6 +242,42 @@ static void test_over(void)
     check("size 0: buffer untouched", strcmp(guard, "abc") == 0);
 }
 
+static void test_msg(void)
+{
+    printf("is_valid_text / format_msg_evt\n");
+    char big[MAX_TEXT + 2];
+
+    check("text: 'hello'", is_valid_text("hello"));
+    check("text: inner spaces kept", is_valid_text("hello   big world"));
+    check("text: 1 character", is_valid_text("a"));
+    check("text: empty refused", !is_valid_text(""));
+    memset(big, 'x', MAX_TEXT); big[MAX_TEXT] = '\0';
+    check("text: exactly 400 characters", is_valid_text(big));
+    memset(big, 'x', MAX_TEXT + 1); big[MAX_TEXT + 1] = '\0';
+    check("text: 401 characters refused", !is_valid_text(big));
+    check("text: accent refused (ASCII only)", !is_valid_text("h\xc3\xa9llo"));
+    check("text: control character (tab) refused", !is_valid_text("a\tb"));
+    check("text: '~' (0x7E) accepted, DEL (0x7F) refused", is_valid_text("~") && !is_valid_text("\x7f"));
+
+    char out[512];
+    int ret = format_msg_evt(out, sizeof out, "alice", "hello, want a game ?");
+    check("msg evt: returns 0", ret == 0);
+    check("msg evt: exact line", strcmp(out, "EVT MSG alice hello, want a game ?") == 0);
+
+    char tiny[8];
+    ret = format_msg_evt(tiny, sizeof tiny, "alice", "hello, want a game ?");
+    check("msg evt small buffer: returns -1", ret == -1);
+    check("msg evt small buffer: still terminated", strlen(tiny) < sizeof tiny);
+
+    char guard[4] = "abc";
+    ret = format_msg_evt(guard, 0, "alice", "hi");
+    check("msg evt size 0: returns -1", ret == -1);
+    check("msg evt size 0: buffer untouched", strcmp(guard, "abc") == 0);
+
+    format_error(out, sizeof out, PERR_INVALID_ARGUMENT);
+    check("ERR 404 text", strcmp(out, "ERR 404 invalid argument") == 0);
+}
+
 int main(void)
 {
     test_split();
@@ -251,6 +287,7 @@ int main(void)
     test_refused_evt();
     test_start();
     test_over();
+    test_msg();
     printf("\n%d checks, %d failed: %s\n", checks, failures, failures ? "SOME TESTS FAIL" : "ALL TESTS PASS");
     return failures ? 1 : 0;
 }

@@ -7,6 +7,7 @@
  * They only cut a line into words and build reply strings. */
 
 #define MAX_USERNAME 16         /* PROTOCOL.md section 2 */
+#define MAX_TEXT 400            /* free text (MSG, BIO): 1..400 printable ASCII characters */
 #define MAX_ARGS 8              /* size of the argv array used by the dispatcher */
 
 /* error codes of PROTOCOL.md section 6 (the game codes 3xx live in awale.h) */
@@ -28,6 +29,7 @@ typedef enum {
     PERR_LINE_TOO_LONG    = 401,
     PERR_MALFORMED        = 402,
     PERR_WRONG_STATE      = 403,
+    PERR_INVALID_ARGUMENT = 404,
     PERR_SERVER_FULL      = 501
 } protocol_error_t;
 
@@ -64,7 +66,11 @@ int format_start(char *out, size_t size, int game_id, const char *name1, const c
  * `result` is built by the caller: "WIN <username>" or "DRAW" (ABORT comes with the disconnections).
  * Returns 0, or -1 if it does not fit (out is then still terminated, unless size is 0). */
 int format_over(char *out, size_t size, int game_id, int score1, int score2, const char *result);
+/* 1 if `s` is a valid free text (1..MAX_TEXT characters, all printable ASCII 0x20-0x7E), else 0. */
+int is_valid_text(const char *s);
 
-
+/* Writes "EVT MSG <from> <text>" into out. Returns 0, or -1 if it does not fit
+ * (out is then still terminated, unless size is 0). */
+int format_msg_evt(char *out, size_t size, const char *from, const char *text);
 
 #endif

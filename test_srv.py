@@ -460,6 +460,61 @@ def table_leak_scenario():
         time.sleep(0.6)
 
 
+def msg_scenario(alice):
+    """MSG: private chat in the lobby and during a game (3.1)."""
+    print("MSG (3.1)")
+    m = [login("m%d" % i) for i in range(1, 5)]
+    for c in [alice] + m:
+        c.drain()
+
+    # lobby
+    check("lobby: OK MSG m2", m[0].cmd("MSG m2 hello, want a game ?") == "OK MSG m2")
+    check("lobby: m2 receives EVT MSG m1 ...", m[1].line() == "EVT MSG m1 hello, want a game ?")
+    check("lobby: nobody else receives it", m[2].silent(0.1) and alice.silent(0.1) and m[0].silent(0.1))
+    check("spaces inside the text are kept, the trailing ones removed",
+          m[0].cmd("MSG m2 a   b    c   ") == "OK MSG m2" and m[1].line() == "EVT MSG m1 a   b    c")
+    check("lowercase verb works", m[1].cmd("msg m1 re") == "OK MSG m1" and m[0].line() == "EVT MSG m2 re")
+    check("a text that looks like a command stays a text",
+          m[0].cmd("MSG m2 QUIT now") == "OK MSG m2" and m[1].line() == "EVT MSG m1 QUIT now")
+
+    # errors
+    check("unknown user -> 201", m[0].cmd("MSG nobody hi").startswith("ERR 201"))
+    check("no text -> 404", m[0].cmd("MSG m2").startswith("ERR 404"))
+    check("blanks only -> 404", m[0].cmd("MSG m2    ").startswith("ERR 404"))
+    check("no argument at all -> 402", m[0].cmd("MSG").startswith("ERR 402"))
+    check("to yourself -> 404", m[0].cmd("MSG m1 hi me").startswith("ERR 404"))
+    check("accent -> 404", m[0].cmd("MSG m2 h\u00e9llo".encode("utf-8").decode("latin-1")).startswith("ERR 404"))
+    check("tab -> 404", m[0].cmd("MSG m2 a\tb").startswith("ERR 404"))
+    check("400 characters accepted", m[0].cmd("MSG m2 " + "x" * 400) == "OK MSG m2")
+    check("... and delivered whole", m[1].line() == "EVT MSG m1 " + "x" * 400)
+    check("401 characters -> 404", m[0].cmd("MSG m2 " + "x" * 401).startswith("ERR 404"))
+    check("nothing was delivered by the errors", m[1].silent(0.2))
+    check("before LOGIN -> 403", Client().cmd("MSG m1 hi").startswith("ERR 403"))
+
+    # during a game
+    g = start_game(m[0], "m1", m[1], "m2")
+    check("in game: OK MSG to the opponent", m[0].cmd("MSG m2 good luck") == "OK MSG m2")
+    check("in game: opponent receives it", m[1].line() == "EVT MSG m1 good luck")
+    check("in game: OK MSG to somebody in the lobby", m[0].cmd("MSG m3 hi lobby") == "OK MSG m3")
+    check("in game: the lobby receives it", m[2].line() == "EVT MSG m1 hi lobby")
+    check("lobby -> player in game: OK MSG", m[2].cmd("MSG m2 are you there") == "OK MSG m2")
+    check("... received by the player in game", m[1].line() == "EVT MSG m3 are you there")
+    check("the game is not disturbed (still IN_GAME)", m[0].cmd("WHO") == "OK WHO m1 IN_GAME")
+    check("MOVE still works after chat (reply is OK or a rule error, not 403)",
+          not m[0].cmd("MOVE 1").startswith("ERR 403"))
+
+    # a user who left cannot be written to
+    m[3].close()
+    time.sleep(0.2)
+    m[2].drain()
+    check("user who left -> 201", m[2].cmd("MSG m4 are you there ?").startswith("ERR 201"))
+
+    for c in m[:3]:
+        c.close()
+    time.sleep(0.3)
+    alice.drain()
+
+
 def main():
     server = subprocess.Popen([SERVER, str(PORT)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     for _ in range(50):                      # wait until the port accepts connections
@@ -552,6 +607,7 @@ def main():
     ben.close()
 
     abort_scenario(alice)
+    msg_scenario(alice)
 
     four = parallel_games_scenario(alice)
     for c in four:
