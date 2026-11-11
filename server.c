@@ -334,13 +334,36 @@ static void cmd_move(server_t *s, client_t *c, int argc, char **argv)
     if (g->game.statut != EN_COURS) end_game(g);
 }
 
+static void abort_game(server_t *s, client_t *clientLeave){
+
+    game_t * gameCancel = game_find_by_id(&s->games, clientLeave->game_id);
+    if (!gameCancel) return;
+    client_t * opponent = (clientLeave == gameCancel->joueur1) ? gameCancel->joueur2 : gameCancel->joueur1; 
+    char lineLeave[MAX_LINE];
+
+    snprintf(lineLeave, sizeof lineLeave, "ABORT %s", clientLeave->name);
+    
+
+    char lineOpponent[MAX_LINE];
+    format_over(lineOpponent, sizeof lineOpponent, clientLeave->game_id, gameCancel->game.score_joueurs[0], gameCancel->game.score_joueurs[1], lineLeave);
+
+    send_to(opponent, lineOpponent);
+
+    opponent->state = CS_LOGGED_IN;
+    opponent->game_id = -1;
+
+    game_release(gameCancel);
+
+}
+
+
 /* To add a command: write its cmd_xxx() above and add ONE row here. */
 static const command_def_t commands[] = {
     /* verb     allowed states                                   min max free  handler   */
     { "LOGIN",     IN_STATE(CS_CONNECTED),                            1,  1,  0,   cmd_login },
     { "LIST",      IN_STATE(CS_LOGGED_IN) | IN_STATE(CS_IN_GAME),     0,  0,  0,   cmd_list  },
     { "WHO",       IN_STATE(CS_LOGGED_IN) | IN_STATE(CS_IN_GAME),     0,  0,  0,   cmd_who   },
-    { "QUIT",      IN_STATE(CS_CONNECTED) | IN_STATE(CS_LOGGED_IN),   0,  0,  0,   cmd_quit  },
+    { "QUIT",      IN_STATE(CS_CONNECTED) | IN_STATE(CS_LOGGED_IN) | IN_STATE(CS_IN_GAME),   0,  0,  0,   cmd_quit  },
     { "CHALLENGE", IN_STATE(CS_LOGGED_IN),                            1,  1,  0,   cmd_challenge  },
     { "ACCEPT", IN_STATE(CS_LOGGED_IN),                            0,  0,  0,   cmd_accept  },
     { "REFUSE", IN_STATE(CS_LOGGED_IN),                            0,  0,  0,   cmd_refuse  },
@@ -425,6 +448,7 @@ static void sweep_dead(server_t *s)
 
             log_msg("fd %d disconnected%s%s", c->fd, was_logged_in ? " : " : "", was_logged_in ? name : "");
             clear_challenges(s,c);
+            if (c->state == CS_IN_GAME)  abort_game(s, c);
             client_release(c);                       /* closes the socket, frees the slot */
 
             if (was_logged_in) {

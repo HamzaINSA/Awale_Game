@@ -377,6 +377,89 @@ def many_games_scenario():
     return cl
 
 
+def abort_scenario(alice):
+    """A player leaves in the middle of a game (crash, QUIT, both at once, pending challenge)."""
+    print("disconnection in a game (2.6)")
+    d = [login("d%d" % i) for i in range(1, 9)]
+    for c in [alice] + d:
+        c.drain()
+
+    # 1. crash (TCP reset): the opponent gets EVT OVER ... ABORT then EVT LEFT
+    g = start_game(d[0], "d1", d[1], "d2")                  # d2 accepted: player1
+    d[0].drain(); d[1].drain(); alice.drain()
+    d[0].abort()
+    over = d[1].line()
+    check("crash: opponent gets 'EVT OVER %d <s1> <s2> ABORT d1' (got %r)" % (g.id, over),
+          over is not None and over.startswith("EVT OVER %d " % g.id) and over.endswith(" ABORT d1"))
+    check("crash: then EVT LEFT d1", d[1].line() == "EVT LEFT d1")
+    check("crash: alice (lobby) gets EVT LEFT d1 only", alice.line() == "EVT LEFT d1" and alice.silent(0.2))
+    check("crash: opponent is LOGGED_IN again", d[1].cmd("WHO") == "OK WHO d2 LOGGED_IN")
+    check("crash: MOVE now refused (403)", d[1].cmd("MOVE 1").startswith("ERR 403"))
+    check("crash: LIST shows d2 FREE and no d1", list_entries(alice.cmd("LIST"))[2] >= {"d2:FREE"}
+          and "d1:FREE" not in list_entries(alice.cmd("LIST"))[2])
+
+    # 2. QUIT in game
+    for c in d[2:]:
+        c.drain()                                           # EVT LEFT d1 ...
+    g2 = start_game(d[3], "d4", d[2], "d3")
+    d[2].drain(); d[3].drain(); alice.drain()
+    check("QUIT in game: OK BYE (not 403)", d[3].cmd("QUIT") == "OK BYE")
+    check("QUIT in game: then the connection is closed", d[3].line() == "<EOF>")
+    over = d[2].line()
+    check("QUIT in game: opponent gets '... ABORT d4' (got %r)" % over,
+          over is not None and over.startswith("EVT OVER %d " % g2.id) and over.endswith(" ABORT d4"))
+    check("QUIT in game: then EVT LEFT d4", d[2].line() == "EVT LEFT d4")
+    check("QUIT in game: opponent LOGGED_IN", d[2].cmd("WHO") == "OK WHO d3 LOGGED_IN")
+
+    # 3. the survivor can play again right away (the game slot and the state were freed)
+    for c in (alice, d[1], d[2]):
+        c.drain()                                           # EVT LEFT d4 ...
+    g3 = start_game(d[2], "d3", d[1], "d2")
+    check("the two survivors play a new game (new id %d)" % g3.id, g3.id not in (g.id, g2.id))
+
+    # 4. pending challenge + disconnection: the target gets 206 on ACCEPT
+    for c in (d[1], d[2], d[4], d[5], alice):
+        c.drain()
+    check("d5 challenges d6", d[4].cmd("CHALLENGE d6") == "OK CHALLENGE d6")
+    check("d6 receives the challenge", d[5].line() == "EVT CHALLENGE d5")
+    d[4].close()
+    time.sleep(0.2)
+    check("challenger left: d6 gets EVT LEFT d5", d[5].line() == "EVT LEFT d5")
+    check("challenger left: ACCEPT -> 206", d[5].cmd("ACCEPT").startswith("ERR 206"))
+
+    # 5. both players leave at the same time: the server survives
+    for c in (d[1], d[2], d[5], d[6], d[7], alice):
+        c.drain()
+    g4 = start_game(d[6], "d7", d[7], "d8")
+    d[6].abort(); d[7].abort()
+    time.sleep(0.3)
+    alice.drain()
+    check("both left: the server still answers", alice.cmd("WHO") == "OK WHO alice LOGGED_IN")
+    left = list_entries(alice.cmd("LIST"))[2]
+    check("both left: neither d7 nor d8 in LIST", not any(n.startswith(("d7", "d8")) for n in left))
+
+    for c in (d[0], d[1], d[2], d[5]):
+        c.close()
+    time.sleep(0.3)
+    alice.drain()
+
+
+def table_leak_scenario():
+    """Fill the 10-game table, close every client in game, then fill it again: games must be freed."""
+    print("game table is freed after disconnections")
+    for rnd in (1, 2):
+        names = ["t%d_%02d" % (rnd, i) for i in range(20)]
+        cl = [login(n) for n in names]
+        for c in cl:
+            c.drain()
+        games = [start_game(cl[i], names[i], cl[i + 1], names[i + 1]) for i in range(0, 20, 2)]
+        check("round %d: 10 games started (ids %d..%d)" % (rnd, games[0].id, games[-1].id),
+              len({g.id for g in games}) == 10)
+        for c in cl:
+            c.abort()
+        time.sleep(0.6)
+
+
 def main():
     server = subprocess.Popen([SERVER, str(PORT)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     for _ in range(50):                      # wait until the port accepts connections
@@ -468,6 +551,8 @@ def main():
     ann.close()
     ben.close()
 
+    abort_scenario(alice)
+
     four = parallel_games_scenario(alice)
     for c in four:
         c.close()
@@ -500,6 +585,8 @@ def main():
     for c in twenty:
         c.close()
     time.sleep(0.5)
+
+    table_leak_scenario()
 
     print("long names in LIST")
     many = [login(("n%02d_" % i) + "x" * 12) for i in range(20)]      # 16-character names
