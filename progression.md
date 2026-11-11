@@ -28,9 +28,9 @@ Architecture and command reference live in `README.md` and `PROTOCOL.md`.
 - [x] **2.1** `CHALLENGE` / `ACCEPT` / `REFUSE`, random first player.
 - [x] **2.2** `MOVE`: validate through `awale.c`, broadcast the board to both players.
 - [x] **2.3** Full game playable between two `nc`, with end detection and winner.
-- [ ] **2.4** Several simultaneous games.
-- [ ] **2.5** `client.c`: `select()` on stdin + socket, so incoming events are not missed.
-- [ ] **2.6** Clean disconnection: opponent notified, game closed, server stays up.
+- [x] **2.4** Several simultaneous games.
+- [x] **2.5** `client.c`: `select()` on stdin + socket, so incoming events are not missed.
+- [x] **2.6** Clean disconnection: opponent notified, game closed, server stays up.
       Test: `CTRL-C` a client mid-game.
 
 ---
