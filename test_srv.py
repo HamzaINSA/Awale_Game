@@ -515,6 +515,127 @@ def msg_scenario(alice):
     alice.drain()
 
 
+def watch_scenario(alice):
+    """GAMES / WATCH / UNWATCH: spectators (3.2)."""
+    import random
+    print("GAMES / WATCH (3.2)")
+    rng = random.Random(5)
+    names = ["a1", "a2", "b1", "b2", "s1", "s2", "s3", "c1"]
+    a1, a2, b1, b2, s1, s2, s3, c1 = [login(n) for n in names]
+    for c in [alice, a1, a2, b1, b2, s1, s2, s3, c1]:
+        c.drain()
+
+    check("GAMES with no game: 'OK GAMES 0'", s1.cmd("GAMES") == "OK GAMES 0")
+    check("UNWATCH while watching nothing -> 208", s1.cmd("UNWATCH").startswith("ERR 208"))
+    check("WATCH unknown game -> 207", s1.cmd("WATCH 999").startswith("ERR 207"))
+    check("WATCH 0 -> 207", s1.cmd("WATCH 0").startswith("ERR 207"))
+    check("WATCH abc -> 402", s1.cmd("WATCH abc").startswith("ERR 402"))
+    check("WATCH without argument -> 402", s1.cmd("WATCH").startswith("ERR 402"))
+
+    ga = start_game(a1, "a1", a2, "a2")                  # a2 accepted: player1
+    check("GAMES: one game 'id:a2:a1'", s1.cmd("GAMES") == "OK GAMES 1 %d:a2:a1" % ga.id)
+    check("GAMES is allowed to a player in game too", a1.cmd("GAMES") == "OK GAMES 1 %d:a2:a1" % ga.id)
+    check("a player cannot WATCH (403)", a1.cmd("WATCH %d" % ga.id).startswith("ERR 403"))
+    check("a player cannot UNWATCH (403)", a1.cmd("UNWATCH").startswith("ERR 403"))
+
+    # two spectators of game A
+    check("s1 WATCH -> OK WATCH", s1.cmd("WATCH %d" % ga.id) == "OK WATCH %d" % ga.id)
+    board = s1.line() or ""
+    check("s1 receives the board at once (%s)" % board,
+          board.startswith("EVT BOARD %d 4 4 4 4 4 4 4 4 4 4 4 4 0 0 " % ga.id) and board.split()[-1] == ga.turn)
+    check("s2 WATCH -> OK WATCH + the same board", s2.cmd("WATCH %d" % ga.id) == "OK WATCH %d" % ga.id and s2.line() == board)
+    check("a spectator stays LOGGED_IN", s1.cmd("WHO") == "OK WHO s1 LOGGED_IN")
+    check("LIST: a spectator is FREE", "s1:FREE" in list_entries(alice.cmd("LIST"))[2])
+
+    ok = True
+    for _ in range(4):
+        ok = bot_move(ga, rng) and ok
+        line = " ".join(ga.last_board)
+        check("spectators receive the same board as the players", s1.line() == line and s2.line() == line)
+    check("4 moves went fine", ok)
+    check("nobody else (lobby, other players) receives anything",
+          alice.silent(0.1) and b1.silent(0.05) and c1.silent(0.05))
+
+    # UNWATCH
+    check("s2 UNWATCH -> OK", s2.cmd("UNWATCH") == "OK UNWATCH")
+    check("s2 UNWATCH again -> 208", s2.cmd("UNWATCH").startswith("ERR 208"))
+    bot_move(ga, rng)
+    check("after UNWATCH: s1 still receives the board", s1.line() == " ".join(ga.last_board))
+    check("... and s2 receives nothing", s2.silent(0.1))
+
+    # a second game: WATCH replaces the first one
+    gb = start_game(b1, "b1", b2, "b2")
+    check("GAMES: two games", sorted(s3.cmd("GAMES").split()[3:]) == sorted(["%d:a2:a1" % ga.id, "%d:b2:b1" % gb.id])
+          and s3.cmd("GAMES").startswith("OK GAMES 2 "))
+    check("s1 WATCH game B replaces game A", s1.cmd("WATCH %d" % gb.id) == "OK WATCH %d" % gb.id)
+    check("... and receives the board of B", (s1.line() or "").startswith("EVT BOARD %d " % gb.id))
+    bot_move(ga, rng)
+    check("move in game A: s1 (now on B) receives nothing", s1.silent(0.1))
+    bot_move(gb, rng)
+    check("move in game B: s1 receives its board", s1.line() == " ".join(gb.last_board))
+
+    # a spectator leaves: nothing breaks
+    check("s3 WATCH B", s3.cmd("WATCH %d" % gb.id) == "OK WATCH %d" % gb.id and (s3.line() or "").startswith("EVT BOARD"))
+    s3.abort()
+    time.sleep(0.2)
+    for c in (a1, a2, b1, b2, s1, s2, c1, alice):
+        c.drain()                                        # EVT LEFT s3
+    ok = bot_move(gb, rng)
+    check("a spectator crashed: the game goes on", ok and s1.line() == " ".join(gb.last_board))
+    alice.drain()
+
+    # a spectator who is challenged and accepts stops watching
+    check("c1 challenges s1 (who watches B)", c1.cmd("CHALLENGE s1") == "OK CHALLENGE s1")
+    check("s1 receives the challenge", s1.line() == "EVT CHALLENGE c1")
+    reply = s1.cmd("ACCEPT")
+    check("s1 accepts: OK ACCEPT", reply.startswith("OK ACCEPT "))
+    s1.drain(); c1.drain()
+    bot_move(gb, rng)
+    check("s1 plays game C: it no longer receives game B", s1.silent(0.1))
+
+    # game A is aborted: the spectators get ABORT, then stop watching
+    s2.cmd("WATCH %d" % ga.id); s2.drain()
+    a1.drain(); a2.drain()
+    check("s2 watches A again", True)
+    a1.abort()
+    over = s2.line()
+    check("spectator of an aborted game: EVT OVER ... ABORT a1 (got %r)" % over,
+          over is not None and over.startswith("EVT OVER %d " % ga.id) and over.endswith(" ABORT a1"))
+    check("... then EVT LEFT a1", s2.line() == "EVT LEFT a1")
+    check("... and he watches nothing any more (UNWATCH -> 208)", s2.cmd("UNWATCH").startswith("ERR 208"))
+    check("WATCH on the aborted game -> 207", s2.cmd("WATCH %d" % ga.id).startswith("ERR 207"))
+
+    # game B played to the end: spectator receives EVT OVER, then watches nothing
+    for c in (b1, b2, s1, c1, a2, alice):
+        c.drain()                                        # EVT LEFT a1
+    s2.cmd("WATCH %d" % gb.id); s2.drain()
+    moves = 0
+    while gb.over is None and moves < 4000:
+        if not bot_move(gb, rng):
+            break
+        moves += 1
+    check("game B ended", gb.over is not None)
+    if gb.over is not None:
+        check_over(gb)
+        got = []
+        while True:
+            l = s2.line(0.2)
+            if l is None:
+                break
+            got.append(l)
+        check("spectator s2 received every board of B (%d lines)" % len(got),
+              len(got) >= 2 and all(l.startswith("EVT BOARD %d " % gb.id) for l in got[:-1]))
+        check("... the last two lines are the final board and EVT OVER",
+              got[-2:] == [" ".join(gb.last_board), gb.over[0]])
+        check("... then UNWATCH -> 208", s2.cmd("UNWATCH").startswith("ERR 208"))
+        check("GAMES: only game C is left", s2.cmd("GAMES").startswith("OK GAMES 1 "))
+
+    for c in (a2, b1, b2, s1, s2, c1):
+        c.close()
+    time.sleep(0.4)
+    alice.drain()
+
+
 def main():
     server = subprocess.Popen([SERVER, str(PORT)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     for _ in range(50):                      # wait until the port accepts connections
@@ -608,6 +729,7 @@ def main():
 
     abort_scenario(alice)
     msg_scenario(alice)
+    watch_scenario(alice)
 
     four = parallel_games_scenario(alice)
     for c in four:

@@ -274,6 +274,10 @@ static void test_msg(void)
     check("msg evt size 0: returns -1", ret == -1);
     check("msg evt size 0: buffer untouched", strcmp(guard, "abc") == 0);
 
+    format_error(out, sizeof out, PERR_NO_SUCH_GAME);
+    check("ERR 207 text", strcmp(out, "ERR 207 no such game") == 0);
+    format_error(out, sizeof out, PERR_NOT_WATCHING);
+    check("ERR 208 text", strcmp(out, "ERR 208 not watching any game") == 0);
     format_error(out, sizeof out, PERR_INVALID_ARGUMENT);
     check("ERR 404 text", strcmp(out, "ERR 404 invalid argument") == 0);
 }

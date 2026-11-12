@@ -84,6 +84,8 @@ static const char *error_message(int code)
         case PERR_ILLEGAL_MOVE: return "illegal move (would starve the opponent)";
         case PERR_NOT_IN_GAME: return "you are not in a game";
         case PERR_NO_PENDING_CHALLENGE: return "no pending challenge";
+        case PERR_NO_SUCH_GAME:     return "no such game";
+        case PERR_NOT_WATCHING:     return "not watching any game";
         default:                    return "error";
     }
 }

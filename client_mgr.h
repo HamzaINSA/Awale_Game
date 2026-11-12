@@ -24,6 +24,7 @@ typedef struct {
     line_buf_t     in;                      /* bytes received, not yet cut into lines   */
     int            challenged_by;           /* id of the player who is looking to challenge you, -1 else */
     int            game_id;                 /* to get the game in which the player is involved, -1 else */
+    int            watching;                /* id of the game this client spectates, -1 else */
     int            challenge_target;        /* id of the player who we re trying to challenge, -1 else */
     
 } client_t;

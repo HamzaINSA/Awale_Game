@@ -24,6 +24,7 @@ client_t *clients_add(client_table_t *t, int fd)
             c->challenged_by = -1;
             c->game_id = -1;
             c->challenge_target = -1;
+            c->watching = -1;
             
             return c;
         }

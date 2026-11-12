@@ -228,10 +228,12 @@ void cmd_accept(server_t *s, client_t *c, int argc, char **argv){
     if (newGame == NULL) {reply_error(c, PERR_SERVER_FULL); return;}
 
     c->state = CS_IN_GAME;
+    c->watching = -1;                    /* a player does not spectate */
     c->game_id = newGame->game_id;
     c->challenged_by = -1;
 
     challenger->state = CS_IN_GAME;
+    challenger->watching = -1;
     challenger->game_id = newGame->game_id;
     challenger->challenge_target = -1;
 
@@ -286,20 +288,44 @@ void cmd_refuse(server_t *s, client_t *c, int argc, char **argv){
 
 /* Sends the current board (EVT BOARD) to both players of `g`.
  * joueur1 owns pits 1-6 (plateau[0..5]) and is player 0 of the engine, joueur2 the other. */
-static void send_board(game_t *g)
+/* The EVT BOARD line of game g (who plays next is named in it). 0 if it fits, -1 else. */
+static int board_line(const game_t *g, char *line, size_t size)
 {
-    char        line[MAX_LINE];
     const char *turn = (g->game.tour == 0) ? g->joueur1->name : g->joueur2->name;
 
-    if (format_board(line, sizeof line, g->game_id, g->game.plateau,
-                     g->game.score_joueurs[0], g->game.score_joueurs[1], turn) < 0) return;
-    send_to(g->joueur1, line);
-    send_to(g->joueur2, line);
+    return format_board(line, size, g->game_id, g->game.plateau,
+                        g->game.score_joueurs[0], g->game.score_joueurs[1], turn);
 }
 
-/* The game `g` is over (statut != EN_COURS): announces the result (EVT OVER), puts both
- * players back in the lobby and frees the game slot. */
-static void end_game(game_t *g)
+/* Sends `line` to the two players of g AND to everybody who watches it. */
+static void send_to_game(server_t *s, game_t *g, const char *line)
+{
+    send_to(g->joueur1, line);
+    send_to(g->joueur2, line);
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        client_t *c = &s->clients.slots[i];
+        if (c->state != CS_FREE && !c->dead && c->watching == g->game_id) send_to(c, line);
+    }
+}
+
+/* The game is over: its spectators stop watching it. */
+static void stop_watching(server_t *s, int game_id)
+{
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        client_t *c = &s->clients.slots[i];
+        if (c->state != CS_FREE && c->watching == game_id) c->watching = -1;
+    }
+}
+
+static void send_board(server_t *s, game_t *g)
+{
+    char line[MAX_LINE];
+
+    if (board_line(g, line, sizeof line) < 0) return;
+    send_to_game(s, g, line);
+}
+
+static void end_game(server_t *s, game_t *g)
 {
     char result[MAX_USERNAME + 8];
     char line[MAX_LINE];
@@ -310,14 +336,14 @@ static void end_game(game_t *g)
 
     if (format_over(line, sizeof line, g->game_id,
                     g->game.score_joueurs[0], g->game.score_joueurs[1], result) == 0) {
-        send_to(g->joueur1, line);
-        send_to(g->joueur2, line);
+        send_to_game(s, g, line);
     }
 
     g->joueur1->state = CS_LOGGED_IN;
     g->joueur1->game_id = -1;
     g->joueur2->state = CS_LOGGED_IN;
     g->joueur2->game_id = -1;
+    stop_watching(s, g->game_id);
     game_release(g);                     /* must come last: it forgets the two players */
 }
 
@@ -346,34 +372,87 @@ static void cmd_move(server_t *s, client_t *c, int argc, char **argv)
     char line[MAX_LINE];
     snprintf(line, sizeof line, "OK MOVE %ld", pit);
     send_to(c, line);
-    send_board(g);
+    send_board(s, g);
 
     /* 5. the move may have ended the game */
-    if (g->game.statut != EN_COURS) end_game(g);
+    if (g->game.statut != EN_COURS) end_game(s, g);
 }
 
-static void abort_game(server_t *s, client_t *clientLeave){
+static void abort_game(server_t *s, client_t *clientLeave)
+{
+    game_t *g = game_find_by_id(&s->games, clientLeave->game_id);
+    if (!g) return;
+    client_t *opponent = (clientLeave == g->joueur1) ? g->joueur2 : g->joueur1;
 
-    game_t * gameCancel = game_find_by_id(&s->games, clientLeave->game_id);
-    if (!gameCancel) return;
-    client_t * opponent = (clientLeave == gameCancel->joueur1) ? gameCancel->joueur2 : gameCancel->joueur1; 
-    char lineLeave[MAX_LINE];
-
-    snprintf(lineLeave, sizeof lineLeave, "ABORT %s", clientLeave->name);
-    
-
-    char lineOpponent[MAX_LINE];
-    format_over(lineOpponent, sizeof lineOpponent, clientLeave->game_id, gameCancel->game.score_joueurs[0], gameCancel->game.score_joueurs[1], lineLeave);
-
-    send_to(opponent, lineOpponent);
+    char result[MAX_USERNAME + 8];
+    char line[MAX_LINE];
+    snprintf(result, sizeof result, "ABORT %s", clientLeave->name);
+    if (format_over(line, sizeof line, g->game_id,
+                    g->game.score_joueurs[0], g->game.score_joueurs[1], result) == 0) {
+        send_to_game(s, g, line);        /* the opponent and the spectators (the leaver is dead: skipped) */
+    }
 
     opponent->state = CS_LOGGED_IN;
     opponent->game_id = -1;
-
-    game_release(gameCancel);
-
+    stop_watching(s, g->game_id);
+    game_release(g);
 }
 
+/* GAMES: the games in progress, "<id>:<player1>:<player2>". */
+static void cmd_games(server_t *s, client_t *c, int argc, char **argv)
+{
+    char   line[MAX_LINE];
+    int    count = 0;
+    size_t pos;
+    (void) argc;
+    (void) argv;
+
+    for (int i = 0; i < MAX_GAME; i++) {
+        if (s->games.slots[i].in_use) count++;
+    }
+    pos = (size_t) snprintf(line, sizeof line, "OK GAMES %d", count);
+
+    for (int i = 0; i < MAX_GAME; i++) {
+        const game_t *g = &s->games.slots[i];
+        if (!g->in_use) continue;
+
+        int n = snprintf(line + pos, sizeof line - pos, " %d:%s:%s", g->game_id, g->joueur1->name, g->joueur2->name);
+        if (n < 0 || (size_t) n >= sizeof line - pos) { reply_error(c, PERR_MALFORMED); return; }
+        pos += (size_t) n;
+    }
+    send_to(c, line);
+}
+
+/* WATCH <game_id>: spectate a game (one at a time: a new WATCH replaces the previous one). */
+static void cmd_watch(server_t *s, client_t *c, int argc, char **argv)
+{
+    (void) argc;
+
+    char *end;
+    long  id = strtol(argv[0], &end, 10);
+    if (*end != '\0') { reply_error(c, PERR_MALFORMED); return; }
+
+    game_t *g = (id > 0 && id < 1000000) ? game_find_by_id(&s->games, (int) id) : NULL;
+    if (g == NULL) { reply_error(c, PERR_NO_SUCH_GAME); return; }
+
+    c->watching = g->game_id;
+
+    char line[MAX_LINE];
+    snprintf(line, sizeof line, "OK WATCH %d", g->game_id);
+    send_to(c, line);
+    if (board_line(g, line, sizeof line) == 0) send_to(c, line);
+}
+
+static void cmd_unwatch(server_t *s, client_t *c, int argc, char **argv)
+{
+    (void) s;
+    (void) argc;
+    (void) argv;
+
+    if (c->watching == -1) { reply_error(c, PERR_NOT_WATCHING); return; }
+    c->watching = -1;
+    send_to(c, "OK UNWATCH");
+}
 
 /* To add a command: write its cmd_xxx() above and add ONE row here. */
 static const command_def_t commands[] = {
@@ -383,6 +462,9 @@ static const command_def_t commands[] = {
     { "WHO",       IN_STATE(CS_LOGGED_IN) | IN_STATE(CS_IN_GAME),     0,  0,  0,   cmd_who   },
     { "QUIT",      IN_STATE(CS_CONNECTED) | IN_STATE(CS_LOGGED_IN) | IN_STATE(CS_IN_GAME),   0,  0,  0,   cmd_quit  },
     { "MSG",       IN_STATE(CS_LOGGED_IN) | IN_STATE(CS_IN_GAME),     1,  2,  1,   cmd_msg   },
+    { "GAMES",     IN_STATE(CS_LOGGED_IN) | IN_STATE(CS_IN_GAME),     0,  0,  0,   cmd_games  },
+    { "WATCH",     IN_STATE(CS_LOGGED_IN),                            1,  1,  0,   cmd_watch  },
+    { "UNWATCH",   IN_STATE(CS_LOGGED_IN),                            0,  0,  0,   cmd_unwatch },
     { "CHALLENGE", IN_STATE(CS_LOGGED_IN),                            1,  1,  0,   cmd_challenge  },
     { "ACCEPT", IN_STATE(CS_LOGGED_IN),                            0,  0,  0,   cmd_accept  },
     { "REFUSE", IN_STATE(CS_LOGGED_IN),                            0,  0,  0,   cmd_refuse  },
