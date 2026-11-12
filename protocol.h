@@ -8,11 +8,14 @@
 
 #define MAX_USERNAME 16         /* PROTOCOL.md section 2 */
 #define MAX_TEXT 400            /* free text (MSG, BIO): 1..400 printable ASCII characters */
+#define MAX_BIO_LINES 10        /* a bio holds at most 10 lines ... */
+#define MAX_BIO_LINE 40         /* ... of 1..40 characters: BIO GET must fit in one 512-byte line */
 #define MAX_ARGS 8              /* size of the argv array used by the dispatcher */
 
 /* error codes of PROTOCOL.md section 6 (the game codes 3xx live in awale.h) */
 typedef enum {
     PERR_USERNAME_TAKEN   = 101,
+    PERR_BIO_FULL         = 105,
     PERR_INVALID_USERNAME = 102,
     PERR_NO_SUCH_USER = 201,
     PERR_CANNOT_CHALLENGE_YOURSELF = 202,
@@ -74,5 +77,12 @@ int is_valid_text(const char *s);
 /* Writes "EVT MSG <from> <text>" into out. Returns 0, or -1 if it does not fit
  * (out is then still terminated, unless size is 0). */
 int format_msg_evt(char *out, size_t size, const char *from, const char *text);
+
+/* 1 if `s` is a valid bio line (1..MAX_BIO_LINE printable ASCII characters, no '|'), else 0. */
+int is_valid_bio_line(const char *s);
+
+/* Writes "OK BIO <name> <n> <line1>|<line2>|..." into out (just "OK BIO <name> 0" if n is 0).
+ * Returns 0, or -1 if it does not fit (out is then still terminated, unless size is 0). */
+int format_bio(char *out, size_t size, const char *name, int n, const char lines[][MAX_BIO_LINE + 1]);
 
 #endif

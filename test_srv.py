@@ -636,6 +636,79 @@ def watch_scenario(alice):
     alice.drain()
 
 
+def bio_scenario(alice):
+    """BIO ADD / CLEAR / GET (3.3)."""
+    print("BIO (3.3)")
+    x, y = login("bx"), login("by")
+    for c in (alice, x, y):
+        c.drain()
+
+    check("empty bio: 'OK BIO bx 0'", y.cmd("BIO GET bx") == "OK BIO bx 0")
+    check("ADD 1 -> OK BIO 1", x.cmd("BIO ADD Student at INSA") == "OK BIO 1")
+    check("ADD 2 keeps inner spaces -> OK BIO 2", x.cmd("BIO ADD Plays   every day") == "OK BIO 2")
+    check("lowercase 'bio add' works", x.cmd("bio add third line") == "OK BIO 3")
+    check("GET by another user", y.cmd("BIO GET bx") == "OK BIO bx 3 Student at INSA|Plays   every day|third line")
+    check("GET your own bio", x.cmd("BIO GET bx").startswith("OK BIO bx 3 "))
+    check("the other user's bio is still empty", x.cmd("BIO GET by") == "OK BIO by 0")
+    check("nobody received anything (no event)", alice.silent(0.1) and y.silent(0.1))
+
+    # errors
+    check("'|' in a line -> 404", x.cmd("BIO ADD a|b").startswith("ERR 404"))
+    check("ADD without text -> 404", x.cmd("BIO ADD").startswith("ERR 404"))
+    check("ADD blanks only -> 404", x.cmd("BIO ADD    ").startswith("ERR 404"))
+    check("accent -> 404", x.cmd("BIO ADD h\u00e9").startswith("ERR 404"))
+    check("40 characters accepted", x.cmd("BIO ADD " + "x" * 40) == "OK BIO 4")
+    check("41 characters -> 404", x.cmd("BIO ADD " + "x" * 41).startswith("ERR 404"))
+    check("GET unknown user -> 201", x.cmd("BIO GET nobody").startswith("ERR 201"))
+    check("GET without name -> 402", x.cmd("BIO GET").startswith("ERR 402"))
+    check("GET with two words -> 402", x.cmd("BIO GET by extra").startswith("ERR 402"))
+    check("CLEAR with an argument -> 402", x.cmd("BIO CLEAR now").startswith("ERR 402"))
+    check("BIO alone -> 402", x.cmd("BIO").startswith("ERR 402"))
+    check("unknown sub-command -> 402", x.cmd("BIO REMOVE 1").startswith("ERR 402"))
+    check("BIO before LOGIN -> 403", Client().cmd("BIO GET bx").startswith("ERR 403"))
+
+    # full: 10 lines max
+    for i in range(5, 11):
+        check("ADD line %d -> OK BIO %d" % (i, i), x.cmd("BIO ADD line %d" % i) == "OK BIO %d" % i)
+    check("11th line -> 105", x.cmd("BIO ADD one too many").startswith("ERR 105"))
+    check("... the bio still has 10 lines", x.cmd("BIO GET bx").split()[3] == "10")
+
+    # the worst reply fits in one line (< 512 bytes), also with a 16-character name
+    z = login("z" * 16)
+    x.drain(); y.drain()                                 # EVT JOIN zzzz...
+    for i in range(10):
+        z.cmd("BIO ADD " + chr(ord("a") + i) * 40)
+    big = y.cmd("BIO GET " + "z" * 16)
+    check("worst case: 10 lines of 40 characters, a reply of %d bytes (< 512)" % len(big),
+          big.startswith("OK BIO " + "z" * 16 + " 10 ") and len(big) < 512 and big.count("|") == 9)
+    z.close()
+    time.sleep(0.2)
+    x.drain(); y.drain()                                 # EVT LEFT zzzz...
+
+    # CLEAR
+    check("CLEAR -> OK BIO 0", x.cmd("BIO CLEAR") == "OK BIO 0")
+    check("after CLEAR the bio is empty", y.cmd("BIO GET bx") == "OK BIO bx 0")
+    check("ADD after CLEAR starts again at 1", x.cmd("BIO ADD fresh start") == "OK BIO 1")
+
+    # during a game
+    g = start_game(x, "bx", y, "by")
+    check("in game: ADD allowed", x.cmd("BIO ADD in game") == "OK BIO 2")
+    check("in game: GET allowed", y.cmd("BIO GET bx") == "OK BIO bx 2 fresh start|in game")
+    check("the game is not disturbed (WHO)", x.cmd("WHO") == "OK WHO bx IN_GAME")
+    y.close()
+    time.sleep(0.2)
+    x.drain()
+
+    # the bio is lost with the connection
+    x.close()
+    time.sleep(0.3)
+    x2 = login("bx")
+    check("after reconnection the bio is empty", x2.cmd("BIO GET bx") == "OK BIO bx 0")
+    x2.close()
+    time.sleep(0.3)
+    alice.drain()
+
+
 def main():
     server = subprocess.Popen([SERVER, str(PORT)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     for _ in range(50):                      # wait until the port accepts connections
@@ -730,6 +803,7 @@ def main():
     abort_scenario(alice)
     msg_scenario(alice)
     watch_scenario(alice)
+    bio_scenario(alice)
 
     four = parallel_games_scenario(alice)
     for c in four:

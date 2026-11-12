@@ -181,6 +181,36 @@ static void cmd_msg(server_t *s, client_t *c, int argc, char **argv)
     send_to(target, line);
 }
 
+/* BIO ADD <text> | BIO CLEAR | BIO GET <username>. A bio is NEVER logged. */
+static void cmd_bio(server_t *s, client_t *c, int argc, char **argv)
+{
+    char line[MAX_LINE];
+
+    if (strcasecmp(argv[0], "ADD") == 0) {
+        if (argc < 2 || !is_valid_bio_line(argv[1])) { reply_error(c, PERR_INVALID_ARGUMENT); return; }
+        if (c->bio_count >= MAX_BIO_LINES)           { reply_error(c, PERR_BIO_FULL); return; }
+        snprintf(c->bio[c->bio_count], sizeof c->bio[0], "%s", argv[1]);
+        c->bio_count++;
+        snprintf(line, sizeof line, "OK BIO %d", c->bio_count);
+        send_to(c, line);
+    } else if (strcasecmp(argv[0], "CLEAR") == 0) {
+        if (argc != 1) { reply_error(c, PERR_MALFORMED); return; }
+        c->bio_count = 0;
+        send_to(c, "OK BIO 0");
+    } else if (strcasecmp(argv[0], "GET") == 0) {
+        if (argc != 2 || strchr(argv[1], ' ') != NULL) { reply_error(c, PERR_MALFORMED); return; }
+        const client_t *target = clients_find_by_name(&s->clients, argv[1]);
+        if (target == NULL) { reply_error(c, PERR_NO_SUCH_USER); return; }
+        if (format_bio(line, sizeof line, target->name, target->bio_count, target->bio) != 0) {
+            reply_error(c, PERR_MALFORMED);                     /* cannot happen: see test_protocol */
+            return;
+        }
+        send_to(c, line);
+    } else {
+        reply_error(c, PERR_MALFORMED);
+    }
+}
+
 static void cmd_challenge(server_t *s, client_t *c, int argc, char **argv){
 
     (void) argc; 
@@ -465,6 +495,7 @@ static const command_def_t commands[] = {
     { "GAMES",     IN_STATE(CS_LOGGED_IN) | IN_STATE(CS_IN_GAME),     0,  0,  0,   cmd_games  },
     { "WATCH",     IN_STATE(CS_LOGGED_IN),                            1,  1,  0,   cmd_watch  },
     { "UNWATCH",   IN_STATE(CS_LOGGED_IN),                            0,  0,  0,   cmd_unwatch },
+    { "BIO",       IN_STATE(CS_LOGGED_IN) | IN_STATE(CS_IN_GAME),     1,  2,  1,   cmd_bio    },
     { "CHALLENGE", IN_STATE(CS_LOGGED_IN),                            1,  1,  0,   cmd_challenge  },
     { "ACCEPT", IN_STATE(CS_LOGGED_IN),                            0,  0,  0,   cmd_accept  },
     { "REFUSE", IN_STATE(CS_LOGGED_IN),                            0,  0,  0,   cmd_refuse  },

@@ -188,6 +188,9 @@ Any command issued from the wrong state returns `ERR 403`.
   Errors  : 201 no such user
   Note    : lines are joined with the '|' character, which is therefore
             forbidden inside a bio line (rejected with ERR 404).
+            A bio line is 1 to 40 printable ASCII characters (not 400 like MSG):
+            10 lines of 40 characters plus the separators and the reply prefix
+            stay below the 512-byte line limit, so BIO GET is always ONE line.
 ```
 
 > **Why `BIO ADD` line by line.** A multi-line input mode would require the server to

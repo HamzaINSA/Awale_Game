@@ -282,6 +282,50 @@ static void test_msg(void)
     check("ERR 404 text", strcmp(out, "ERR 404 invalid argument") == 0);
 }
 
+static void test_bio(void)
+{
+    printf("is_valid_bio_line / format_bio\n");
+    char big[MAX_BIO_LINE + 2];
+
+    check("bio line: 'I like Awale'", is_valid_bio_line("I like Awale"));
+    check("bio line: empty refused", !is_valid_bio_line(""));
+    check("bio line: '|' refused", !is_valid_bio_line("a|b"));
+    memset(big, 'x', MAX_BIO_LINE); big[MAX_BIO_LINE] = '\0';
+    check("bio line: exactly 40 characters", is_valid_bio_line(big));
+    memset(big, 'x', MAX_BIO_LINE + 1); big[MAX_BIO_LINE + 1] = '\0';
+    check("bio line: 41 characters refused", !is_valid_bio_line(big));
+    check("bio line: accent refused", !is_valid_bio_line("h\xc3\xa9"));
+    check("bio line: tab refused", !is_valid_bio_line("a\tb"));
+
+    char out[512];
+    char lines[MAX_BIO_LINES][MAX_BIO_LINE + 1];
+
+    check("format_bio 0 line: returns 0", format_bio(out, sizeof out, "bob", 0, lines) == 0);
+    check("format_bio 0 line: exact", strcmp(out, "OK BIO bob 0") == 0);
+
+    strcpy(lines[0], "Student at INSA");
+    check("format_bio 1 line: exact", format_bio(out, sizeof out, "bob", 1, lines) == 0
+          && strcmp(out, "OK BIO bob 1 Student at INSA") == 0);
+
+    strcpy(lines[1], "Plays every day");
+    check("format_bio 2 lines: exact", format_bio(out, sizeof out, "bob", 2, lines) == 0
+          && strcmp(out, "OK BIO bob 2 Student at INSA|Plays every day") == 0);
+
+    /* worst case: 10 lines of 40 characters, a 16-character name */
+    for (int i = 0; i < MAX_BIO_LINES; i++) { memset(lines[i], 'a' + i, MAX_BIO_LINE); lines[i][MAX_BIO_LINE] = '\0'; }
+    check("format_bio worst case fits in 512 bytes", format_bio(out, sizeof out, "abcdefghijklmnop", MAX_BIO_LINES, lines) == 0);
+    check("... and is shorter than 512 bytes", strlen(out) < 512);
+
+    char tiny[8];
+    check("format_bio small buffer: -1", format_bio(tiny, sizeof tiny, "bob", 2, lines) == -1);
+    check("... still terminated", strlen(tiny) < sizeof tiny);
+    char guard[4] = "abc";
+    check("format_bio size 0: -1 and untouched", format_bio(guard, 0, "bob", 1, lines) == -1 && strcmp(guard, "abc") == 0);
+
+    format_error(out, sizeof out, PERR_BIO_FULL);
+    check("ERR 105 text", strcmp(out, "ERR 105 bio is full") == 0);
+}
+
 int main(void)
 {
     test_split();
@@ -292,6 +336,7 @@ int main(void)
     test_start();
     test_over();
     test_msg();
+    test_bio();
     printf("\n%d checks, %d failed: %s\n", checks, failures, failures ? "SOME TESTS FAIL" : "ALL TESTS PASS");
     return failures ? 1 : 0;
 }

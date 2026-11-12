@@ -66,6 +66,7 @@ static const char *error_message(int code)
 {
     switch (code) {
         case PERR_USERNAME_TAKEN:   return "username already taken";
+        case PERR_BIO_FULL:         return "bio is full";
         case PERR_INVALID_USERNAME: return "invalid username";
         case PERR_LINE_TOO_LONG:    return "line too long";
         case PERR_MALFORMED:        return "malformed command";
@@ -187,5 +188,31 @@ int format_msg_evt(char *out, size_t size, const char *from, const char *text)
 
     if (n < 0 || (size_t)n >= size) return -1;
 
+    return 0;
+}
+
+int is_valid_bio_line(const char *s)
+{
+    size_t len = 0;
+
+    for (; s[len] != '\0'; len++) {
+        unsigned char ch = (unsigned char) s[len];
+        if (ch < 0x20 || ch > 0x7E || ch == '|') return 0;
+        if (len >= MAX_BIO_LINE) return 0;
+    }
+    return len >= 1;
+}
+
+int format_bio(char *out, size_t size, const char *name, int n, const char lines[][MAX_BIO_LINE + 1])
+{
+    int len = snprintf(out, size, "OK BIO %s %d", name, n);
+    if (len < 0 || (size_t) len >= size) return -1;
+    size_t pos = (size_t) len;
+
+    for (int i = 0; i < n; i++) {
+        len = snprintf(out + pos, size - pos, "%c%s", i == 0 ? ' ' : '|', lines[i]);
+        if (len < 0 || (size_t) len >= size - pos) return -1;
+        pos += (size_t) len;
+    }
     return 0;
 }
