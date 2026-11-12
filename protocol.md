@@ -259,6 +259,69 @@ A pending challenge is cancelled if either player disconnects.
 A client watches at most one game at a time. `WATCH` while already watching replaces
 the previous one.
 
+A game that the caller may not watch (see PRIVATE below) is **invisible**: it is absent
+from `GAMES`, and `WATCH` answers `207` as if it did not exist, so that nothing leaks about
+who plays whom. A player always sees his own game in `GAMES`.
+
+#### PRIVATE / FRIEND
+
+```
+  Request : PRIVATE [ON|OFF]
+  State   : LOGGED_IN, IN_GAME
+  Success : OK PRIVATE ON | OK PRIVATE OFF      (PRIVATE alone only reports the mode)
+  Errors  : 402 anything else than ON / OFF
+  Effect  : while ON, my games can only be watched by the users of my friend list
+
+  Request : FRIEND ADD <username>
+  State   : LOGGED_IN, IN_GAME
+  Success : OK FRIEND <n>              <n> = number of friends now (adding twice is harmless)
+  Errors  : 201 no such user (he must be logged in now)
+            404 you cannot add yourself
+            106 friend list is full (10 max)
+
+  Request : FRIEND DEL <username>
+  Success : OK FRIEND <n>              (deleting someone who is not a friend is harmless)
+
+  Request : FRIEND LIST
+  Success : OK FRIEND <n> <name1> <name2> ...
+
+  Event   : EVT UNWATCH <game_id>      sent to a spectator who may no longer watch the game
+```
+
+The rule: a game can be watched by X only if, **for each of its two players**, the private
+mode is OFF or X is in that player's friend list. The friend list is **one-way** ("my friends
+may watch my games") and says nothing about what the friend allows.
+
+`PRIVATE ON` or `FRIEND DEL` during a game removes at once the spectators who lost the right
+(`EVT UNWATCH <game_id>`, they watch nothing any more). A game where one of the players is
+private **when it ends is not saved** on the server (see README).
+
+Friend lists and the private mode are kept in memory and are lost when the user disconnects.
+A username is not an identity (there is no password): once `bob` has left, anybody can log in
+as `bob` and inherit his place in a friend list.
+
+#### RANK / RATING (Elo)
+
+```
+  Request : RANK
+  State   : LOGGED_IN, IN_GAME
+  Success : OK RANK <n> <name>:<rating>:<wins>:<losses>:<draws> ...    the 10 best, best first
+  Example : OK RANK 2 alice:1016:1:0:0 bob:984:0:1:0
+
+  Request : RATING <username>
+  State   : LOGGED_IN, IN_GAME
+  Success : OK RATING <username> <rating> <wins> <losses> <draws>
+  Errors  : 201 the user has never played a rated game and is not connected
+
+  Event   : EVT RATING <game_id> <old> <new>   sent to EACH player after EVT OVER
+            (his own old and new rating)
+```
+
+Every player starts at 1000. After a game that ended normally (win or draw) the two ratings are
+recomputed with the Elo formula (K = 32; a draw counts for half a point); what one gains the other
+loses. A game that ended with `ABORT` is **not rated**. The ratings are kept by the server in
+`<save_dir>/ratings.txt` and survive a restart. A connected player who never played has 1000.
+
 ### 5.4 Playing
 
 #### MOVE
@@ -339,6 +402,7 @@ spectators stop watching.
 | 101 | username already taken |
 | 102 | invalid username |
 | 105 | bio is full |
+| 106 | friend list is full |
 | **2xx** | **lobby and matchmaking** |
 | 201 | no such user |
 | 202 | cannot challenge yourself |

@@ -108,12 +108,77 @@ static void test_release(void)
     check("... and takes the freed slot", g == &f.slots[4]);
 }
 
+static void test_moves(void)
+{
+    printf("game_record_move / starting_player\n");
+    game_table_t t;
+    client_t a, b;
+    games_init(&t);
+
+    game_t *g = games_create(&t, &a, &b, 1);
+    check("starting_player stored", g && g->starting_player == 1);
+    check("no move yet", g && g->nb_moves == 0 && g->moves_overflow == 0);
+
+    game_record_move(g, 8);
+    game_record_move(g, 3);
+    check("two moves recorded in order", g->nb_moves == 2 && g->moves[0] == 8 && g->moves[1] == 3);
+
+    for (int i = 2; i < MAX_MOVES; i++) game_record_move(g, 1);
+    check("MAX_MOVES moves: still fine", g->nb_moves == MAX_MOVES && g->moves_overflow == 0);
+    game_record_move(g, 1);
+    check("one more: overflow flag, count unchanged", g->nb_moves == MAX_MOVES && g->moves_overflow == 1);
+
+    game_release(g);
+    game_t *g2 = games_create(&t, &a, &b, 0);
+    check("reused slot: moves and overflow reset", g2 == g && g2->nb_moves == 0 && g2->moves_overflow == 0
+          && g2->starting_player == 0);
+}
+
+static void test_friends(void)
+{
+    printf("friend list (client_has_friend / add / remove)\n");
+    client_table_t t;
+    clients_init(&t);
+    client_t *c = clients_add(&t, -1);
+
+    check("a new client: not private, no friend", c->is_private == 0 && c->friend_count == 0);
+    check("nobody is a friend yet", !client_has_friend(c, "bob"));
+    check("add bob", client_add_friend(c, "bob") == 0 && client_has_friend(c, "bob") && c->friend_count == 1);
+    check("add bob twice: no duplicate", client_add_friend(c, "bob") == 0 && c->friend_count == 1);
+    check("'bo' and 'bobby' are not 'bob'", !client_has_friend(c, "bo") && !client_has_friend(c, "bobby"));
+    client_add_friend(c, "carol");
+    client_add_friend(c, "dave");
+    check("3 friends", c->friend_count == 3);
+
+    client_remove_friend(c, "carol");
+    check("remove one in the middle: the others stay",
+          c->friend_count == 2 && client_has_friend(c, "bob") && client_has_friend(c, "dave") && !client_has_friend(c, "carol"));
+    client_remove_friend(c, "carol");
+    check("remove someone who is not there: nothing happens", c->friend_count == 2);
+
+    for (int i = 0; i < MAX_FRIENDS - 2; i++) {
+        char name[MAX_USERNAME + 1];
+        snprintf(name, sizeof name, "f%d", i);
+        client_add_friend(c, name);
+    }
+    check("list full", c->friend_count == MAX_FRIENDS);
+    check("one more: -1", client_add_friend(c, "extra") == -1 && !client_has_friend(c, "extra"));
+    check("a friend already there is still accepted when full", client_add_friend(c, "bob") == 0);
+
+    c->is_private = 1;
+    client_release(c);
+    client_t *again = clients_add(&t, -1);
+    check("the slot reused: private mode and friends reset", again->is_private == 0 && again->friend_count == 0);
+}
+
 int main(void)
 {
     test_init();
     test_create_and_find();
     test_full_table();
     test_release();
+    test_moves();
+    test_friends();
     printf("\n%d checks, %d failed: %s\n", checks, failures, failures ? "SOME TESTS FAIL" : "ALL TESTS PASS");
     return failures ? 1 : 0;
 }

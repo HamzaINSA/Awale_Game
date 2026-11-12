@@ -1,7 +1,7 @@
 CC = gcc
 CFLAGS = -Wall -Wextra -g -MMD -MP
 
-SOURCES_commun = awale.c net.c protocol.c
+SOURCES_commun = awale.c net.c protocol.c save.c elo.c
 SOURCES_server = server.c client_mgr.c game_mgr.c
 SOURCES_client = client.c
 
@@ -11,15 +11,15 @@ OBJECTS_client = $(SOURCES_client:.c=.o)
 
 TARGET_server = server
 TARGET_client = client
-TESTS = test_awale test_net test_protocol test_mgr
+TESTS = test_awale test_net test_protocol test_mgr test_save test_elo
 
 all: $(TARGET_client) $(TARGET_server)
 
 $(TARGET_client): $(OBJECTS_client) $(OBJECTS_commun)
-	$(CC) -o $@ $^
+	$(CC) -o $@ $^ -lm
 
 $(TARGET_server): $(OBJECTS_server) $(OBJECTS_commun)
-	$(CC) -o $@ $^
+	$(CC) -o $@ $^ -lm
 
 # unit tests: no server needed (net tests use a socket pair and localhost)
 test: $(TESTS)
@@ -27,6 +27,8 @@ test: $(TESTS)
 	./test_net
 	./test_protocol
 	./test_mgr
+	./test_save
+	./test_elo
 
 test_awale: test_awale.o awale.o
 	$(CC) -o $@ $^
@@ -37,8 +39,14 @@ test_net: test_net.o net.o
 test_protocol: test_protocol.o protocol.o awale.o
 	$(CC) -o $@ $^
 
-test_mgr: test_mgr.o game_mgr.o awale.o
+test_mgr: test_mgr.o game_mgr.o client_mgr.o net.o awale.o
 	$(CC) -o $@ $^
+
+test_save: test_save.o save.o awale.o protocol.o
+	$(CC) -o $@ $^
+
+test_elo: test_elo.o elo.o protocol.o
+	$(CC) -o $@ $^ -lm
 
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@

@@ -67,6 +67,7 @@ static const char *error_message(int code)
     switch (code) {
         case PERR_USERNAME_TAKEN:   return "username already taken";
         case PERR_BIO_FULL:         return "bio is full";
+        case PERR_FRIENDS_FULL:     return "friend list is full";
         case PERR_INVALID_USERNAME: return "invalid username";
         case PERR_LINE_TOO_LONG:    return "line too long";
         case PERR_MALFORMED:        return "malformed command";
@@ -211,6 +212,20 @@ int format_bio(char *out, size_t size, const char *name, int n, const char lines
 
     for (int i = 0; i < n; i++) {
         len = snprintf(out + pos, size - pos, "%c%s", i == 0 ? ' ' : '|', lines[i]);
+        if (len < 0 || (size_t) len >= size - pos) return -1;
+        pos += (size_t) len;
+    }
+    return 0;
+}
+
+int format_friends(char *out, size_t size, int n, const char names[][MAX_USERNAME + 1])
+{
+    int len = snprintf(out, size, "OK FRIEND %d", n);
+    if (len < 0 || (size_t) len >= size) return -1;
+    size_t pos = (size_t) len;
+
+    for (int i = 0; i < n; i++) {
+        len = snprintf(out + pos, size - pos, " %s", names[i]);
         if (len < 0 || (size_t) len >= size - pos) return -1;
         pos += (size_t) len;
     }

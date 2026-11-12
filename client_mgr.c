@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 #include "client_mgr.h"
@@ -26,6 +27,8 @@ client_t *clients_add(client_table_t *t, int fd)
             c->challenge_target = -1;
             c->watching = -1;
             c->bio_count = 0;
+            c->is_private = 0;
+            c->friend_count = 0;
             
             return c;
         }
@@ -60,4 +63,33 @@ void client_release(client_t *c)
     c->dead = 0;
     c->name[0] = '\0';
     line_buf_init(&c->in);
+}
+
+int client_has_friend(const client_t *c, const char *name)
+{
+    for (int i = 0; i < c->friend_count; i++) {
+        if (strcmp(c->friends[i], name) == 0) return 1;
+    }
+    return 0;
+}
+
+int client_add_friend(client_t *c, const char *name)
+{
+    if (client_has_friend(c, name)) return 0;
+    if (c->friend_count >= MAX_FRIENDS) return -1;
+    snprintf(c->friends[c->friend_count], sizeof c->friends[0], "%s", name);
+    c->friend_count++;
+    return 0;
+}
+
+void client_remove_friend(client_t *c, const char *name)
+{
+    for (int i = 0; i < c->friend_count; i++) {
+        if (strcmp(c->friends[i], name) != 0) continue;
+        for (int j = i; j + 1 < c->friend_count; j++) {                  /* shift the others down */
+            memcpy(c->friends[j], c->friends[j + 1], sizeof c->friends[0]);
+        }
+        c->friend_count--;
+        return;
+    }
 }

@@ -8,12 +8,17 @@ Starts the server itself, plays scenarios, stops it, and reports.
 import os
 import signal
 import socket
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 SERVER = sys.argv[1] if len(sys.argv) > 1 else "./server"
 PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 9777
+
+SAVEDIR = tempfile.mkdtemp(prefix="awale_saves_")      # where the server saves the finished games
+CLIENT = os.path.join(os.path.dirname(os.path.abspath(SERVER)), "client")
 
 checks = 0
 failures = 0
@@ -209,6 +214,9 @@ def game_scenario(alice):
         check("EVT OVER %d <s1> <s2> <result>: scores = last board, result = best score (%s)" % (game_id, expected),
               " ".join(o[:5]) == "EVT OVER %d %d %d" % (game_id, s1, s2) and " ".join(o[5:]) == expected)
         print("    game over:", over[0])
+        r_ben, r_ann = ben.line(), ann.line()                        # each player hears his own new rating
+        check("after EVT OVER each player receives EVT RATING %d 1000 <new>" % game_id,
+              (r_ben or "").startswith("EVT RATING %d 1000 " % game_id) and (r_ann or "").startswith("EVT RATING %d 1000 " % game_id))
         check("after the game ben is back in the lobby", ben.cmd("WHO") == "OK WHO ben LOGGED_IN")
         check("ann too", ann.cmd("WHO") == "OK WHO ann LOGGED_IN")
         check("MOVE after the game -> 403", (ann.cmd("MOVE 7") or "").startswith("ERR 403"))
@@ -231,6 +239,8 @@ class Game:
         self.turn = first                    # name of the player who must play next
         self.over = None                     # (line seen by player1, line seen by player2) once finished
         self.last_board = None               # last EVT BOARD, split into words
+        self.ratings = {}                    # name -> the EVT RATING line he received at the end
+        self.moves = []                      # the pits played (what the save file must contain)
         self.boards_ok = True                # every board was identical for both players and carried our id
 
 
@@ -270,6 +280,7 @@ def bot_move(g, rng):
     else:
         check("game %d: no legal pit although the game is not over" % g.id, False)
         return False
+    g.moves.append(pit)
 
     b_me, b_you = me.line(), you.line()
     g.boards_ok = g.boards_ok and b_me == b_you and (b_me or "").startswith("EVT BOARD %d " % g.id)
@@ -278,6 +289,7 @@ def bot_move(g, rng):
     over_me, over_you = me.line(0.02), you.line(0.02)               # EVT OVER follows the board at once
     if over_me is not None or over_you is not None:
         g.over = (over_me, over_you)
+        g.ratings = {me_name: me.line(0.3), you_name: you.line(0.3)}     # EVT RATING <id> <old> <new>, one each
     else:
         g.turn = g.last_board[-1]
     return True
@@ -709,8 +721,297 @@ def bio_scenario(alice):
     alice.drain()
 
 
+def save_scenario(alice):
+    """Finished games are saved, aborted ones are not, and ./client --replay replays a save (3.4)."""
+    import random
+    print("saved games and replay (3.4)")
+    rng = random.Random(21)
+    p, q = login("sv1"), login("sv2")
+    for c in (alice, p, q):
+        c.drain()
+
+    before = set(os.listdir(SAVEDIR))
+    g = start_game(p, "sv1", q, "sv2")                  # sv2 accepted: player1
+    moves = 0
+    while g.over is None and moves < 4000:
+        if not bot_move(g, rng):
+            break
+        moves += 1
+    check("the game ended (%d moves)" % len(g.moves), g.over is not None)
+    if g.over is None:
+        return
+    check_over(g)
+
+    new = sorted(set(os.listdir(SAVEDIR)) - before)
+    check("exactly one new save file (%s)" % new, len(new) == 1 and new[0].endswith("_%d.txt" % g.id))
+    if len(new) != 1:
+        return
+    path = os.path.join(SAVEDIR, new[0])
+    text = open(path).read()
+    lines = text.split("\n")
+    s1, s2 = int(g.last_board[15]), int(g.last_board[16])
+    result = "WIN " + g.names[0] if s1 > s2 else "WIN " + g.names[1] if s2 > s1 else "DRAW"
+    check("save file: header, game id, players (sv2 = player1)",
+          lines[0:4] == ["AWALE-SAVE 1", "game %d" % g.id, "player1 sv2", "player2 sv1"])
+    check("save file: the moves are exactly the pits we played", lines[5] == "moves " + " ".join(map(str, g.moves)))
+    check("save file: scores and result", lines[6] == "score %d %d" % (s1, s2) and lines[7] == "result " + result)
+    check("save file: first is 0 or 1", lines[4] in ("first 0", "first 1"))
+    check("save file: nothing after the result line", lines[8:] == [""])
+
+    # offline replay
+    run = subprocess.run([CLIENT, "--replay", path], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+    check("./client --replay: exit code 0", run.returncode == 0)
+    check("... it shows every move (%d)" % len(g.moves), ("--- move %d/%d:" % (len(g.moves), len(g.moves))) in run.stdout)
+    check("... and ends with the score and the result of EVT OVER",
+          ("End of the game: %d-%d, %s" % (s1, s2, result)) in run.stdout)
+
+    # a corrupted save is detected
+    bad = os.path.join(SAVEDIR, "corrupted.txt")
+    first_pit = g.moves[0]
+    other_side = 7 if first_pit <= 6 else 1
+    with open(bad, "w") as f:
+        f.write(text.replace("moves %d " % first_pit, "moves %d " % other_side, 1))
+    run = subprocess.run([CLIENT, "--replay", bad], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+    check("corrupted save (first move changed): exit code 1 and a message", run.returncode == 1 and "Corrupted" in run.stdout)
+    with open(bad, "w") as f:
+        f.write("not a save\n")
+    run = subprocess.run([CLIENT, "--replay", bad], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+    check("a file that is not a save: exit code 1", run.returncode == 1 and "not a valid save" in run.stderr)
+    run = subprocess.run([CLIENT, "--replay", os.path.join(SAVEDIR, "missing.txt")], stdin=subprocess.DEVNULL,
+                         capture_output=True, text=True, timeout=20)
+    check("a missing file: exit code 1", run.returncode == 1)
+    os.remove(bad)
+
+    # an aborted game is NOT saved
+    for c in (alice, p, q):
+        c.drain()
+    before = set(os.listdir(SAVEDIR))
+    g2 = start_game(p, "sv1", q, "sv2")
+    bot_move(g2, rng)
+    bot_move(g2, rng)
+    p.abort()
+    over = q.line()
+    check("aborted game: the opponent gets ABORT", over is not None and over.endswith(" ABORT sv1"))
+    time.sleep(0.3)
+    check("aborted game: no file written", set(os.listdir(SAVEDIR)) == before)
+
+    q.close()
+    time.sleep(0.3)
+    alice.drain()
+
+
+def privacy_scenario(alice):
+    """PRIVATE / FRIEND: private games are invisible to strangers, spectators are removed (3.5)."""
+    import random
+    print("PRIVATE / FRIEND (3.5)")
+    rng = random.Random(21)
+    pa, pb, f, x = [login(n) for n in ("pa", "pb", "pf", "px")]
+    everyone = [alice, pa, pb, f, x]
+    for c in everyone:
+        c.drain()
+
+    # --- the commands
+    check("PRIVATE alone: reports the mode (OFF)", pa.cmd("PRIVATE") == "OK PRIVATE OFF")
+    check("PRIVATE ON", pa.cmd("PRIVATE ON") == "OK PRIVATE ON")
+    check("PRIVATE alone: ON now", pa.cmd("PRIVATE") == "OK PRIVATE ON")
+    check("lowercase 'private off'", pa.cmd("private off") == "OK PRIVATE OFF")
+    check("PRIVATE maybe -> 402", pa.cmd("PRIVATE maybe").startswith("ERR 402"))
+    check("PRIVATE ON OFF -> 402", pa.cmd("PRIVATE ON OFF").startswith("ERR 402"))
+    check("PRIVATE before LOGIN -> 403", Client().cmd("PRIVATE ON").startswith("ERR 403"))
+
+    check("FRIEND LIST: empty", pa.cmd("FRIEND LIST") == "OK FRIEND 0")
+    check("FRIEND ADD unknown user -> 201", pa.cmd("FRIEND ADD nobody").startswith("ERR 201"))
+    check("FRIEND ADD yourself -> 404", pa.cmd("FRIEND ADD pa").startswith("ERR 404"))
+    check("FRIEND ADD pf", pa.cmd("FRIEND ADD pf") == "OK FRIEND 1")
+    check("FRIEND ADD pf twice: harmless", pa.cmd("FRIEND ADD pf") == "OK FRIEND 1")
+    check("FRIEND LIST: pf", pa.cmd("FRIEND LIST") == "OK FRIEND 1 pf")
+    check("FRIEND DEL somebody who is not a friend: harmless", pa.cmd("FRIEND DEL px") == "OK FRIEND 1")
+    check("FRIEND DEL pf", pa.cmd("FRIEND DEL pf") == "OK FRIEND 0")
+    check("the lists are per user (pb has no friend)", pb.cmd("FRIEND LIST") == "OK FRIEND 0")
+    check("FRIEND -> 402", pa.cmd("FRIEND").startswith("ERR 402"))
+    check("FRIEND ADD without name -> 402", pa.cmd("FRIEND ADD").startswith("ERR 402"))
+    check("FRIEND ADD two names -> 402", pa.cmd("FRIEND ADD pf px").startswith("ERR 402"))
+    check("FRIEND LIST extra -> 402", pa.cmd("FRIEND LIST now").startswith("ERR 402"))
+    check("FRIEND REMOVE -> 402", pa.cmd("FRIEND REMOVE pf").startswith("ERR 402"))
+    check("FRIEND before LOGIN -> 403", Client().cmd("FRIEND LIST").startswith("ERR 403"))
+
+    # --- the list is limited to 10
+    fill = [login("q%02d" % i) for i in range(10)]
+    for c in everyone + fill:
+        c.drain()
+    ok = all(pa.cmd("FRIEND ADD q%02d" % i) == "OK FRIEND %d" % (i + 1) for i in range(10))
+    check("10 friends added", ok)
+    check("the 11th -> 106", pa.cmd("FRIEND ADD pf").startswith("ERR 106"))
+    reply = pa.cmd("FRIEND LIST")
+    check("FRIEND LIST with 10 friends fits in one line (%d bytes)" % len(reply),
+          reply.startswith("OK FRIEND 10 q00 q01") and len(reply) < 512)
+    check("an old friend can be added again when full", pa.cmd("FRIEND ADD q03") == "OK FRIEND 10")
+    for i in range(10):
+        pa.cmd("FRIEND DEL q%02d" % i)
+    check("all deleted", pa.cmd("FRIEND LIST") == "OK FRIEND 0")
+    for c in fill:
+        c.close()
+    time.sleep(0.3)
+    for c in everyone:
+        c.drain()
+
+    # --- a private game is invisible to strangers
+    check("pa: PRIVATE ON", pa.cmd("PRIVATE ON") == "OK PRIVATE ON")
+    check("pa adds pf", pa.cmd("FRIEND ADD pf") == "OK FRIEND 1")
+    g = start_game(pa, "pa", pb, "pb")
+    for c in everyone:
+        c.drain()
+    entry = "%d:pb:pa" % g.id
+    check("the players see their game in GAMES", pa.cmd("GAMES") == "OK GAMES 1 " + entry and pb.cmd("GAMES") == "OK GAMES 1 " + entry)
+    check("a friend sees it", f.cmd("GAMES") == "OK GAMES 1 " + entry)
+    check("a stranger does not: OK GAMES 0", x.cmd("GAMES") == "OK GAMES 0")
+    check("... nor the lobby (alice)", alice.cmd("GAMES") == "OK GAMES 0")
+    check("a stranger WATCH -> 207 (as if the game did not exist)", x.cmd("WATCH %d" % g.id).startswith("ERR 207"))
+    check("a friend WATCH -> OK", f.cmd("WATCH %d" % g.id) == "OK WATCH %d" % g.id and (f.line() or "").startswith("EVT BOARD"))
+    bot_move(g, rng)
+    check("the friend receives the boards", f.line() == " ".join(g.last_board))
+    check("the stranger receives nothing", x.silent(0.1))
+
+    # --- the other player's private mode counts too: pb private, pf is not his friend
+    check("pb: PRIVATE ON", pb.cmd("PRIVATE ON") == "OK PRIVATE ON")
+    check("the friend of pa is removed: EVT UNWATCH %d" % g.id, f.line() == "EVT UNWATCH %d" % g.id)
+    check("... and he watches nothing any more (UNWATCH -> 208)", f.cmd("UNWATCH").startswith("ERR 208"))
+    check("the game disappears from his GAMES", f.cmd("GAMES") == "OK GAMES 0")
+    check("pb adds pf", pb.cmd("FRIEND ADD pf") == "OK FRIEND 1")
+    check("the friend of both can watch again", f.cmd("WATCH %d" % g.id) == "OK WATCH %d" % g.id and (f.line() or "").startswith("EVT BOARD"))
+
+    # --- FRIEND DEL during the game removes the friend
+    check("pa: FRIEND DEL pf", pa.cmd("FRIEND DEL pf") == "OK FRIEND 0")
+    check("pf is removed at once", f.line() == "EVT UNWATCH %d" % g.id)
+    check("pf WATCH -> 207 again", f.cmd("WATCH %d" % g.id).startswith("ERR 207"))
+    check("the players received no EVT UNWATCH", pa.silent(0.1) and pb.silent(0.1))
+
+    # --- PRIVATE ON during a game removes the strangers who already watch
+    check("pa: PRIVATE OFF, pb: PRIVATE OFF", pa.cmd("PRIVATE OFF") == "OK PRIVATE OFF" and pb.cmd("PRIVATE OFF") == "OK PRIVATE OFF")
+    check("a game with two public players: the stranger watches", x.cmd("WATCH %d" % g.id) == "OK WATCH %d" % g.id)
+    x.drain()
+    check("pa: PRIVATE ON", pa.cmd("PRIVATE ON") == "OK PRIVATE ON")
+    check("the stranger who already watched is removed", x.line() == "EVT UNWATCH %d" % g.id)
+    bot_move(g, rng)
+    check("he no longer receives the boards", x.silent(0.1))
+
+    # --- a private game is not saved on the server, a public one is
+    before = set(os.listdir(SAVEDIR))
+    moves = 0
+    while g.over is None and moves < 4000:
+        if not bot_move(g, rng):
+            break
+        moves += 1
+    check("the private game ended", g.over is not None)
+    time.sleep(0.3)
+    check("a private game is NOT saved", set(os.listdir(SAVEDIR)) == before)
+    for c in everyone:
+        c.drain()
+
+    check("pa: PRIVATE OFF, pb: PRIVATE OFF (the mode lasts after the game)",
+          pa.cmd("PRIVATE") == "OK PRIVATE ON" and pa.cmd("PRIVATE OFF") == "OK PRIVATE OFF" and pb.cmd("PRIVATE OFF") == "OK PRIVATE OFF")
+    g2 = start_game(pa, "pa", pb, "pb")
+    moves = 0
+    while g2.over is None and moves < 4000:
+        if not bot_move(g2, rng):
+            break
+        moves += 1
+    time.sleep(0.3)
+    check("control: the same game in public mode IS saved", len(set(os.listdir(SAVEDIR)) - before) == 1)
+
+    # --- everything is lost with the connection
+    pa.cmd("PRIVATE ON")
+    pa.cmd("FRIEND ADD pf")
+    pa.close()
+    time.sleep(0.3)
+    pa = login("pa")
+    check("after reconnection: public mode", pa.cmd("PRIVATE") == "OK PRIVATE OFF")
+    check("after reconnection: no friend", pa.cmd("FRIEND LIST") == "OK FRIEND 0")
+
+    for c in (pa, pb, f, x):
+        c.close()
+    time.sleep(0.4)
+    alice.drain()
+
+
+ELO_EXPECTED = {}                      # name -> "<rating> <wins> <losses> <draws>", checked again after a restart
+
+
+def elo_scenario(alice):
+    """Elo: rated games, RANK / RATING, aborted games are not rated (3.6)."""
+    import random
+    print("Elo ranking (3.6)")
+    rng = random.Random(33)
+    e1, e2 = login("er1"), login("er2")
+    for c in (alice, e1, e2):
+        c.drain()
+
+    check("RATING of a connected player who never played: 1000", e1.cmd("RATING er2") == "OK RATING er2 1000 0 0 0")
+    check("RATING of an unknown user -> 201", e1.cmd("RATING nobody").startswith("ERR 201"))
+    check("RATING without argument -> 402", e1.cmd("RATING").startswith("ERR 402"))
+    check("RATING with two arguments -> 402", e1.cmd("RATING er1 er2").startswith("ERR 402"))
+    check("RANK with an argument -> 402", e1.cmd("RANK now").startswith("ERR 402"))
+    check("RANK / RATING before LOGIN -> 403", Client().cmd("RANK").startswith("ERR 403") and Client().cmd("RATING er1").startswith("ERR 403"))
+
+    g = start_game(e1, "er1", e2, "er2")
+    moves = 0
+    while g.over is None and moves < 4000:
+        if not bot_move(g, rng):
+            break
+        moves += 1
+    check("the game ended", g.over is not None)
+    if g.over is None:
+        return
+    check_over(g)
+    winner = g.over[0].split()[-1] if g.over[0].split()[-2] == "WIN" else None
+    exp = {"er1": 1000, "er2": 1000}
+    if winner:
+        exp[winner] = 1016
+        exp["er2" if winner == "er1" else "er1"] = 984
+    for name in ("er1", "er2"):
+        check("%s receives EVT RATING %d 1000 %d" % (name, g.id, exp[name]), g.ratings.get(name) == "EVT RATING %d 1000 %d" % (g.id, exp[name]))
+    check("the total of the ratings is unchanged (2000)", exp["er1"] + exp["er2"] == 2000)
+    check("nobody else received an EVT RATING", alice.silent(0.1))
+
+    wins = {n: int(n == winner) for n in exp}
+    losses = {n: int(winner is not None and n != winner) for n in exp}
+    draws = {n: int(winner is None) for n in exp}
+    for name in exp:
+        ELO_EXPECTED[name] = "%d %d %d %d" % (exp[name], wins[name], losses[name], draws[name])
+        check("RATING %s" % name, e1.cmd("RATING " + name) == "OK RATING %s %s" % (name, ELO_EXPECTED[name]))
+
+    reply = e1.cmd("RANK").split()
+    entries = [e.split(":") for e in reply[3:]]
+    check("RANK: 'OK RANK <n> ...' with n <= 10 entries (%s)" % " ".join(reply[:3]),
+          reply[:2] == ["OK", "RANK"] and int(reply[2]) == len(entries) and 1 <= len(entries) <= 10)
+    check("RANK: every entry is name:rating:wins:losses:draws", all(len(e) == 5 and all(x.lstrip("-").isdigit() for x in e[1:]) for e in entries))
+    ratings = [int(e[1]) for e in entries]
+    check("RANK: sorted by rating, best first", ratings == sorted(ratings, reverse=True))
+    check("RANK: the first one is consistent with RATING", e1.cmd("RATING " + entries[0][0]) == "OK RATING " + " ".join(entries[0]))
+
+    path = os.path.join(SAVEDIR, "ratings.txt")
+    lines = open(path).read().split("\n") if os.path.exists(path) else []
+    check("the ratings file exists with its header", lines[:1] == ["AWALE-RATINGS 1"])
+    for name in exp:
+        check("ratings file: line of %s" % name, ("%s %s" % (name, ELO_EXPECTED[name])) in lines)
+
+    # an aborted game is not rated
+    for c in (alice, e1, e2):
+        c.drain()
+    g2 = start_game(e1, "er1", e2, "er2")
+    bot_move(g2, rng)
+    e1.abort()
+    over = e2.line()
+    check("aborted game: the opponent gets ABORT", over is not None and over.endswith(" ABORT er1"))
+    check("aborted game: then EVT LEFT, and NO EVT RATING", e2.line() == "EVT LEFT er1" and e2.silent(0.3))
+    check("aborted game: nothing changed for er2", e2.cmd("RATING er2") == "OK RATING er2 %s" % ELO_EXPECTED["er2"])
+    e2.close()
+    time.sleep(0.3)
+    alice.drain()
+
+
 def main():
-    server = subprocess.Popen([SERVER, str(PORT)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    server = subprocess.Popen([SERVER, str(PORT), SAVEDIR], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     for _ in range(50):                      # wait until the port accepts connections
         try:
             socket.create_connection(("127.0.0.1", PORT), timeout=0.2).close()
@@ -804,6 +1105,9 @@ def main():
     msg_scenario(alice)
     watch_scenario(alice)
     bio_scenario(alice)
+    save_scenario(alice)
+    privacy_scenario(alice)
+    elo_scenario(alice)
 
     four = parallel_games_scenario(alice)
     for c in four:
@@ -849,6 +1153,36 @@ def main():
         c.close()
     time.sleep(0.3)
 
+    print("restart: the ratings are kept")
+    server.send_signal(signal.SIGINT)
+    try:
+        server.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        server.kill()
+    first_out, _ = server.communicate()
+    check("first run: the server logged the saved games", "saved in " + SAVEDIR in first_out)
+    server = subprocess.Popen([SERVER, str(PORT), SAVEDIR], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    for _ in range(50):
+        try:
+            socket.create_connection(("127.0.0.1", PORT), timeout=0.2).close()
+            break
+        except OSError:
+            time.sleep(0.1)
+    time.sleep(0.2)
+    back = login("back")
+    for name, expected in ELO_EXPECTED.items():
+        check("after the restart: RATING %s = %s" % (name, expected), back.cmd("RATING " + name) == "OK RATING %s %s" % (name, expected))
+    back.close()
+    time.sleep(0.2)
+
+    bad_dir = tempfile.mkdtemp(prefix="awale_badratings_")
+    with open(os.path.join(bad_dir, "ratings.txt"), "w") as f:
+        f.write("this is not a ratings file\n")
+    refused = subprocess.run([SERVER, str(PORT + 1), bad_dir], capture_output=True, text=True, timeout=5)
+    check("an invalid ratings file: the server refuses to start (exit code 1)", refused.returncode == 1 and "cannot start" in refused.stderr)
+    check("... and does not overwrite it", open(os.path.join(bad_dir, "ratings.txt")).read() == "this is not a ratings file\n")
+    shutil.rmtree(bad_dir, ignore_errors=True)
+
     print("shutdown")
     server.send_signal(signal.SIGINT)
     try:
@@ -861,6 +1195,8 @@ def main():
     check("... and says so", "stopped" in out)
     bad = [l for l in err.splitlines() if "Sanitizer" in l or "runtime error" in l]
     check("no sanitizer report on the server's stderr", not bad)
+    check("the server said where it saves the games", "saved in " + SAVEDIR in out)
+    shutil.rmtree(SAVEDIR, ignore_errors=True)
     if bad:
         print("\n".join(bad))
 

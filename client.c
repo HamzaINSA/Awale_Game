@@ -6,6 +6,7 @@
 #include <string.h>
 #include "awale.h"
 #include "net.h"
+#include "save.h"
 
 /* Affiche une ligne "EVT BOARD ..." sous forme de plateau (réutilise affichage_map de awale.c). */
 static void print_board(const char *line)
@@ -33,10 +34,21 @@ static void print_board(const char *line)
     printf("--- partie %d ---\n%s\nTour de %s\n", id, text, turn);
 }
 
+/* ./client --replay <file>: replays a saved game offline (no server needed). */
+static int replay_file(const char *path)
+{
+    saved_game_t sg;
+
+    if (save_read(path, &sg) != 0) return 1;
+    return save_replay(&sg, stdout, stdin) == 0 ? 0 : 1;
+}
+
 int main(int argc, char **argv){
 
+    if (argc == 3 && strcmp(argv[1], "--replay") == 0) return replay_file(argv[2]);
+
     if (argc != 3) {
-        fprintf(stderr, "usage: %s <ip> <port>\n", argv[0]);
+        fprintf(stderr, "usage: %s <ip> <port>\n       %s --replay <save_file>\n", argv[0], argv[0]);
         return 1;
     }
 
@@ -92,7 +104,7 @@ int main(int argc, char **argv){
                     if (strncmp(line, "EVT BOARD ", 10) == 0) print_board(line);
                     else printf("%s\n", line);
                 }
-            }
+            }   
         }
     }
     close(fd);

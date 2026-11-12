@@ -10,11 +10,14 @@
 #include <netinet/in.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <time.h>
 #include "client_mgr.h"
 #include "net.h"
 #include "protocol.h"
 #include "game_mgr.h"
+#include "save.h"
+#include "elo.h"
 
 #define DEFAULT_PORT 9999
 
@@ -27,6 +30,9 @@ typedef struct {
     client_table_t clients;
     int            listen_fd;
     game_table_t   games;
+    const char    *save_dir;            /* where finished games are saved */
+    rating_table_t ratings;             /* Elo ratings, kept in <save_dir>/ratings.txt */
+    char           ratings_path[300];
 } server_t;
 
 static volatile sig_atomic_t running = 1;       /* set to 0 by CTRL-C */
@@ -347,6 +353,33 @@ static void stop_watching(server_t *s, int game_id)
     }
 }
 
+/* 1 if `c` may watch game g: he is not a player, and for each player the private mode is off or
+ * `c` is in his friend list. */
+static int can_watch(const game_t *g, const client_t *c)
+{
+    if (c == g->joueur1 || c == g->joueur2) return 0;
+    if (g->joueur1->is_private && !client_has_friend(g->joueur1, c->name)) return 0;
+    if (g->joueur2->is_private && !client_has_friend(g->joueur2, c->name)) return 0;
+    return 1;
+}
+
+/* After a change of private mode or friend list: the spectators of g who may no longer watch it
+ * are removed and told with EVT UNWATCH <game_id>. */
+static void kick_spectators(server_t *s, const game_t *g)
+{
+    char line[MAX_LINE];
+
+    snprintf(line, sizeof line, "EVT UNWATCH %d", g->game_id);
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        client_t *c = &s->clients.slots[i];
+        if (c->state == CS_FREE || c->dead || c->watching != g->game_id) continue;
+        if (!can_watch(g, c)) {
+            c->watching = -1;
+            send_to(c, line);
+        }
+    }
+}
+
 static void send_board(server_t *s, game_t *g)
 {
     char line[MAX_LINE];
@@ -355,8 +388,54 @@ static void send_board(server_t *s, game_t *g)
     send_to_game(s, g, line);
 }
 
+/* Writes a finished game (not an aborted one) in the save directory. A failure only goes to the log. */
+static void save_finished_game(const server_t *s, const game_t *g, const char *result)
+{
+    if (g->joueur1->is_private || g->joueur2->is_private) {
+        log_msg("game %d: private, not saved", g->game_id);
+        return;
+    }
+    if (g->moves_overflow) {
+        log_msg("game %d: more than %d moves, not saved", g->game_id, MAX_MOVES);
+        return;
+    }
+
+    saved_game_t sg;
+    char         path[256];
+
+    memset(&sg, 0, sizeof sg);
+    sg.game_id  = g->game_id;
+    snprintf(sg.player1, sizeof sg.player1, "%s", g->joueur1->name);
+    snprintf(sg.player2, sizeof sg.player2, "%s", g->joueur2->name);
+    sg.first    = g->starting_player;
+    sg.nb_moves = g->nb_moves;
+    memcpy(sg.moves, g->moves, sizeof(int) * (size_t) g->nb_moves);
+    sg.score1   = g->game.score_joueurs[0];
+    sg.score2   = g->game.score_joueurs[1];
+    snprintf(sg.result, sizeof sg.result, "%s", result);
+
+    if (save_write(s->save_dir, &sg, path, sizeof path) == 0) log_msg("game %d saved in %s", g->game_id, path);
+    else                                                       log_msg("game %d: could not be saved", g->game_id);
+}
+
+/* Elo: rates a finished game (not an aborted one) and keeps the file up to date.
+ * Returns 1 and the old/new rating of each player if the game was rated, else 0. */
+static int rate_finished_game(server_t *s, const game_t *g, int *old_1, int *new_1, int *old_2, int *new_2)
+{
+    int result = (g->game.statut == GAGNANT_0) ? 1 : (g->game.statut == GAGNANT_1) ? -1 : 0;
+
+    if (ratings_record(&s->ratings, g->joueur1->name, g->joueur2->name, result, old_1, new_1, old_2, new_2) != 0) {
+        log_msg("game %d: ratings table full, not rated", g->game_id);
+        return 0;
+    }
+    mkdir(s->save_dir, 0755);                       /* the directory may not exist yet (fails harmlessly if it does) */
+    if (ratings_save(&s->ratings, s->ratings_path) != 0) log_msg("game %d: ratings file could not be written", g->game_id);
+    return 1;
+}
+
 static void end_game(server_t *s, game_t *g)
 {
+    int old_1 = 0, new_1 = 0, old_2 = 0, new_2 = 0;
     char result[MAX_USERNAME + 8];
     char line[MAX_LINE];
 
@@ -364,9 +443,18 @@ static void end_game(server_t *s, game_t *g)
     else if (g->game.statut == GAGNANT_1) snprintf(result, sizeof result, "WIN %s", g->joueur2->name);
     else                                  snprintf(result, sizeof result, "DRAW");
 
+    save_finished_game(s, g, result);       /* before EVT OVER: the file exists when players hear the end */
+    int rated = rate_finished_game(s, g, &old_1, &new_1, &old_2, &new_2);
+
     if (format_over(line, sizeof line, g->game_id,
                     g->game.score_joueurs[0], g->game.score_joueurs[1], result) == 0) {
         send_to_game(s, g, line);
+    }
+    if (rated) {                                    /* each player hears his own change */
+        snprintf(line, sizeof line, "EVT RATING %d %d %d", g->game_id, old_1, new_1);
+        send_to(g->joueur1, line);
+        snprintf(line, sizeof line, "EVT RATING %d %d %d", g->game_id, old_2, new_2);
+        send_to(g->joueur2, line);
     }
 
     g->joueur1->state = CS_LOGGED_IN;
@@ -402,6 +490,7 @@ static void cmd_move(server_t *s, client_t *c, int argc, char **argv)
     char line[MAX_LINE];
     snprintf(line, sizeof line, "OK MOVE %ld", pit);
     send_to(c, line);
+    game_record_move(g, (int) pit);
     send_board(s, g);
 
     /* 5. the move may have ended the game */
@@ -437,14 +526,16 @@ static void cmd_games(server_t *s, client_t *c, int argc, char **argv)
     (void) argc;
     (void) argv;
 
+    /* a game is listed if the caller plays in it or may watch it (a private game stays invisible) */
     for (int i = 0; i < MAX_GAME; i++) {
-        if (s->games.slots[i].in_use) count++;
+        const game_t *g = &s->games.slots[i];
+        if (g->in_use && (c->game_id == g->game_id || can_watch(g, c))) count++;
     }
     pos = (size_t) snprintf(line, sizeof line, "OK GAMES %d", count);
 
     for (int i = 0; i < MAX_GAME; i++) {
         const game_t *g = &s->games.slots[i];
-        if (!g->in_use) continue;
+        if (!g->in_use || !(c->game_id == g->game_id || can_watch(g, c))) continue;
 
         int n = snprintf(line + pos, sizeof line - pos, " %d:%s:%s", g->game_id, g->joueur1->name, g->joueur2->name);
         if (n < 0 || (size_t) n >= sizeof line - pos) { reply_error(c, PERR_MALFORMED); return; }
@@ -463,7 +554,7 @@ static void cmd_watch(server_t *s, client_t *c, int argc, char **argv)
     if (*end != '\0') { reply_error(c, PERR_MALFORMED); return; }
 
     game_t *g = (id > 0 && id < 1000000) ? game_find_by_id(&s->games, (int) id) : NULL;
-    if (g == NULL) { reply_error(c, PERR_NO_SUCH_GAME); return; }
+    if (g == NULL || !can_watch(g, c)) { reply_error(c, PERR_NO_SUCH_GAME); return; }   /* a private game does not exist for strangers */
 
     c->watching = g->game_id;
 
@@ -484,6 +575,99 @@ static void cmd_unwatch(server_t *s, client_t *c, int argc, char **argv)
     send_to(c, "OK UNWATCH");
 }
 
+/* PRIVATE [ON|OFF]: only my friends may watch my games while it is ON. */
+static void cmd_private(server_t *s, client_t *c, int argc, char **argv)
+{
+    char line[MAX_LINE];
+
+    if (argc == 1) {
+        if (strcasecmp(argv[0], "ON") == 0)       c->is_private = 1;
+        else if (strcasecmp(argv[0], "OFF") == 0) c->is_private = 0;
+        else { reply_error(c, PERR_MALFORMED); return; }
+    }
+    snprintf(line, sizeof line, "OK PRIVATE %s", c->is_private ? "ON" : "OFF");
+    send_to(c, line);
+
+    if (c->state == CS_IN_GAME) {
+        game_t *g = game_find_by_id(&s->games, c->game_id);
+        if (g != NULL) kick_spectators(s, g);
+    }
+}
+
+/* FRIEND ADD <name> | FRIEND DEL <name> | FRIEND LIST. The people in the list may watch my games
+ * even in private mode. One-way: it says nothing about what THEY allow. */
+static void cmd_friend(server_t *s, client_t *c, int argc, char **argv)
+{
+    char line[MAX_LINE];
+
+    if (strcasecmp(argv[0], "LIST") == 0) {
+        if (argc != 1) { reply_error(c, PERR_MALFORMED); return; }
+    } else if (strcasecmp(argv[0], "ADD") == 0 || strcasecmp(argv[0], "DEL") == 0) {
+        if (argc != 2 || strchr(argv[1], ' ') != NULL) { reply_error(c, PERR_MALFORMED); return; }
+        if (strcasecmp(argv[0], "ADD") == 0) {
+            const client_t *friend = clients_find_by_name(&s->clients, argv[1]);
+            if (friend == NULL)  { reply_error(c, PERR_NO_SUCH_USER); return; }
+            if (friend == c)     { reply_error(c, PERR_INVALID_ARGUMENT); return; }     /* not yourself */
+            if (client_add_friend(c, friend->name) != 0) { reply_error(c, PERR_FRIENDS_FULL); return; }
+        } else {
+            client_remove_friend(c, argv[1]);
+            if (c->state == CS_IN_GAME) {                       /* he may be watching my game right now */
+                game_t *g = game_find_by_id(&s->games, c->game_id);
+                if (g != NULL) kick_spectators(s, g);
+            }
+        }
+    } else {
+        reply_error(c, PERR_MALFORMED);
+        return;
+    }
+
+    if (strcasecmp(argv[0], "LIST") != 0) {                    /* ADD, DEL: just the new size */
+        snprintf(line, sizeof line, "OK FRIEND %d", c->friend_count);
+    } else if (format_friends(line, sizeof line, c->friend_count, c->friends) != 0) {
+        reply_error(c, PERR_MALFORMED);                         /* cannot happen: see test_protocol */
+        return;
+    }
+    send_to(c, line);
+}
+
+/* RANK: the best players, "<name>:<rating>:<wins>:<losses>:<draws>". */
+static void cmd_rank(server_t *s, client_t *c, int argc, char **argv)
+{
+    const rating_t *top[10];
+    char            line[MAX_LINE];
+    (void) argc;
+    (void) argv;
+
+    int    n   = ratings_top(&s->ratings, 10, top);
+    size_t pos = (size_t) snprintf(line, sizeof line, "OK RANK %d", n);
+
+    for (int i = 0; i < n; i++) {
+        int len = snprintf(line + pos, sizeof line - pos, " %s:%d:%d:%d:%d",
+                           top[i]->name, top[i]->rating, top[i]->wins, top[i]->losses, top[i]->draws);
+        if (len < 0 || (size_t) len >= sizeof line - pos) { reply_error(c, PERR_MALFORMED); return; }
+        pos += (size_t) len;
+    }
+    send_to(c, line);
+}
+
+/* RATING <name>: the rating of a player. A connected player who never played has the starting one. */
+static void cmd_rating(server_t *s, client_t *c, int argc, char **argv)
+{
+    char            line[MAX_LINE];
+    const rating_t *r = ratings_find(&s->ratings, argv[0]);
+    (void) argc;
+
+    if (r != NULL) {
+        snprintf(line, sizeof line, "OK RATING %s %d %d %d %d", r->name, r->rating, r->wins, r->losses, r->draws);
+    } else if (clients_find_by_name(&s->clients, argv[0]) != NULL) {
+        snprintf(line, sizeof line, "OK RATING %s %d 0 0 0", argv[0], ELO_START);
+    } else {
+        reply_error(c, PERR_NO_SUCH_USER);
+        return;
+    }
+    send_to(c, line);
+}
+
 /* To add a command: write its cmd_xxx() above and add ONE row here. */
 static const command_def_t commands[] = {
     /* verb     allowed states                                   min max free  handler   */
@@ -496,6 +680,10 @@ static const command_def_t commands[] = {
     { "WATCH",     IN_STATE(CS_LOGGED_IN),                            1,  1,  0,   cmd_watch  },
     { "UNWATCH",   IN_STATE(CS_LOGGED_IN),                            0,  0,  0,   cmd_unwatch },
     { "BIO",       IN_STATE(CS_LOGGED_IN) | IN_STATE(CS_IN_GAME),     1,  2,  1,   cmd_bio    },
+    { "PRIVATE",   IN_STATE(CS_LOGGED_IN) | IN_STATE(CS_IN_GAME),     0,  1,  0,   cmd_private },
+    { "FRIEND",    IN_STATE(CS_LOGGED_IN) | IN_STATE(CS_IN_GAME),     1,  2,  1,   cmd_friend  },
+    { "RANK",      IN_STATE(CS_LOGGED_IN) | IN_STATE(CS_IN_GAME),     0,  0,  0,   cmd_rank   },
+    { "RATING",    IN_STATE(CS_LOGGED_IN) | IN_STATE(CS_IN_GAME),     1,  1,  0,   cmd_rating },
     { "CHALLENGE", IN_STATE(CS_LOGGED_IN),                            1,  1,  0,   cmd_challenge  },
     { "ACCEPT", IN_STATE(CS_LOGGED_IN),                            0,  0,  0,   cmd_accept  },
     { "REFUSE", IN_STATE(CS_LOGGED_IN),                            0,  0,  0,   cmd_refuse  },
@@ -653,11 +841,11 @@ int main(int argc, char **argv)
     struct sigaction   sa;
     
 
-    if (argc > 2) {
-        fprintf(stderr, "usage: %s [port]\n", argv[0]);
+    if (argc > 3) {
+        fprintf(stderr, "usage: %s [port [save_dir]]\n", argv[0]);
         return 1;
     }
-    if (argc == 2) port = atoi(argv[1]);             /* create_server_socket() checks the range */
+    if (argc >= 2) port = atoi(argv[1]);             /* create_server_socket() checks the range */
 
     signal(SIGPIPE, SIG_IGN);                        /* a client leaving must not kill the server */
 
@@ -668,11 +856,17 @@ int main(int argc, char **argv)
     sigaction(SIGTERM, &sa, NULL);
 
     games_init(&server.games);
+    server.save_dir = (argc == 3) ? argv[2] : "saves";
+    snprintf(server.ratings_path, sizeof server.ratings_path, "%s/ratings.txt", server.save_dir);
+    if (ratings_load(&server.ratings, server.ratings_path) < 0) {        /* never overwrite a file we cannot read */
+        fprintf(stderr, "cannot start: fix or remove %s\n", server.ratings_path);
+        return 1;
+    }
     srand(time(NULL));
     clients_init(&server.clients);
     server.listen_fd = create_server_socket(port);
     if (server.listen_fd < 0) return 1;
-    log_msg("listening on port %d (max %d clients)", port, MAX_CLIENTS);
+    log_msg("listening on port %d (max %d clients), games saved in %s/, %d rated players", port, MAX_CLIENTS, server.save_dir, server.ratings.count);
 
     run(&server);
 

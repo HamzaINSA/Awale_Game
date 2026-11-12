@@ -1,7 +1,7 @@
 # PROGRESSION
 
 > **Where I stopped:** _(update at the end of every session — one line)_
-> Nothing started yet. Next: task 1.1.
+> Tasks 1.1 to 3.6 done (server, client, extensions). Next: README (3.7), clean build (3.8), demo (3.9), email (3.10).
 
 Architecture and command reference live in `README.md` and `PROTOCOL.md`.
 
@@ -39,12 +39,12 @@ Architecture and command reference live in `README.md` and `PROTOCOL.md`.
 
 Do them in this order. Stop whenever time runs out.
 
-- [ ] **3.1** `MSG`: chat in lobby and in game.
-- [ ] **3.2** `GAMES` / `WATCH`: spectator mode.
-- [ ] **3.3** `BIO SET` / `BIO GET`.
-- [ ] **3.4** Save finished games to a file, replay them.
-- [ ] **3.5** Private mode / friend list.
-- [ ] **3.6** Elo ranking or tournaments.
+- [x] **3.1** `MSG`: chat in lobby and in game.
+- [x] **3.2** `GAMES` / `WATCH`: spectator mode.
+- [x] **3.3** `BIO ADD` / `BIO CLEAR` / `BIO GET`.
+- [x] **3.4** Save finished games to a file, replay them.
+- [x] **3.5** Private mode / friend list (`PRIVATE`, `FRIEND`).
+- [x] **3.6** Elo ranking (`RANK`, `RATING`, `EVT RATING`).
 
 **Last hour — do not skip:**
 

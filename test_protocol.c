@@ -326,6 +326,32 @@ static void test_bio(void)
     check("ERR 105 text", strcmp(out, "ERR 105 bio is full") == 0);
 }
 
+static void test_friends(void)
+{
+    printf("format_friends\n");
+    char out[512];
+    char names[MAX_FRIENDS][MAX_USERNAME + 1];
+
+    check("0 friend", format_friends(out, sizeof out, 0, names) == 0 && strcmp(out, "OK FRIEND 0") == 0);
+    strcpy(names[0], "bob");
+    check("1 friend", format_friends(out, sizeof out, 1, names) == 0 && strcmp(out, "OK FRIEND 1 bob") == 0);
+    strcpy(names[1], "carol");
+    check("2 friends", format_friends(out, sizeof out, 2, names) == 0 && strcmp(out, "OK FRIEND 2 bob carol") == 0);
+
+    for (int i = 0; i < MAX_FRIENDS; i++) memset(names[i], 'a' + i, MAX_USERNAME), names[i][MAX_USERNAME] = '\0';
+    check("worst case: 10 names of 16 characters fit in one line",
+          format_friends(out, sizeof out, MAX_FRIENDS, names) == 0 && strlen(out) < 512);
+
+    char tiny[8];
+    check("small buffer: -1", format_friends(tiny, sizeof tiny, 2, names) == -1);
+    check("... still terminated", strlen(tiny) < sizeof tiny);
+    char guard[4] = "abc";
+    check("size 0: -1 and untouched", format_friends(guard, 0, 1, names) == -1 && strcmp(guard, "abc") == 0);
+
+    format_error(out, sizeof out, PERR_FRIENDS_FULL);
+    check("ERR 106 text", strcmp(out, "ERR 106 friend list is full") == 0);
+}
+
 int main(void)
 {
     test_split();
@@ -337,6 +363,7 @@ int main(void)
     test_over();
     test_msg();
     test_bio();
+    test_friends();
     printf("\n%d checks, %d failed: %s\n", checks, failures, failures ? "SOME TESTS FAIL" : "ALL TESTS PASS");
     return failures ? 1 : 0;
 }
