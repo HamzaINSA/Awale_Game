@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end test of the server: real TCP connections, exactly what `nc` does but scripted.
 
-    python3 test_server.py [./server] [port]
+    python3 test_srv.py [./server] [port]
 
 Starts the server itself, plays scenarios, stops it, and reports.
 """
@@ -391,7 +391,7 @@ def many_games_scenario():
 
 def abort_scenario(alice):
     """A player leaves in the middle of a game (crash, QUIT, both at once, pending challenge)."""
-    print("disconnection in a game (2.6)")
+    print("disconnection in a game")
     d = [login("d%d" % i) for i in range(1, 9)]
     for c in [alice] + d:
         c.drain()
@@ -473,8 +473,8 @@ def table_leak_scenario():
 
 
 def msg_scenario(alice):
-    """MSG: private chat in the lobby and during a game (3.1)."""
-    print("MSG (3.1)")
+    """MSG: private chat in the lobby and during a game."""
+    print("MSG")
     m = [login("m%d" % i) for i in range(1, 5)]
     for c in [alice] + m:
         c.drain()
@@ -528,9 +528,9 @@ def msg_scenario(alice):
 
 
 def watch_scenario(alice):
-    """GAMES / WATCH / UNWATCH: spectators (3.2)."""
+    """GAMES / WATCH / UNWATCH: spectators."""
     import random
-    print("GAMES / WATCH (3.2)")
+    print("GAMES / WATCH")
     rng = random.Random(5)
     names = ["a1", "a2", "b1", "b2", "s1", "s2", "s3", "c1"]
     a1, a2, b1, b2, s1, s2, s3, c1 = [login(n) for n in names]
@@ -649,8 +649,8 @@ def watch_scenario(alice):
 
 
 def bio_scenario(alice):
-    """BIO ADD / CLEAR / GET (3.3)."""
-    print("BIO (3.3)")
+    """BIO ADD / CLEAR / GET."""
+    print("BIO")
     x, y = login("bx"), login("by")
     for c in (alice, x, y):
         c.drain()
@@ -722,9 +722,9 @@ def bio_scenario(alice):
 
 
 def save_scenario(alice):
-    """Finished games are saved, aborted ones are not, and ./client --replay replays a save (3.4)."""
+    """Finished games are saved, aborted ones are not, and ./client --replay replays a save."""
     import random
-    print("saved games and replay (3.4)")
+    print("saved games and replay")
     rng = random.Random(21)
     p, q = login("sv1"), login("sv2")
     for c in (alice, p, q):
@@ -801,9 +801,9 @@ def save_scenario(alice):
 
 
 def privacy_scenario(alice):
-    """PRIVATE / FRIEND: private games are invisible to strangers, spectators are removed (3.5)."""
+    """PRIVATE / FRIEND: private games are invisible to strangers, spectators are removed."""
     import random
-    print("PRIVATE / FRIEND (3.5)")
+    print("PRIVATE / FRIEND")
     rng = random.Random(21)
     pa, pb, f, x = [login(n) for n in ("pa", "pb", "pf", "px")]
     everyone = [alice, pa, pb, f, x]
@@ -938,9 +938,9 @@ ELO_EXPECTED = {}                      # name -> "<rating> <wins> <losses> <draw
 
 
 def elo_scenario(alice):
-    """Elo: rated games, RANK / RATING, aborted games are not rated (3.6)."""
+    """Elo: rated games, RANK / RATING, aborted games are not rated."""
     import random
-    print("Elo ranking (3.6)")
+    print("Elo ranking")
     rng = random.Random(33)
     e1, e2 = login("er1"), login("er2")
     for c in (alice, e1, e2):
@@ -1006,6 +1006,90 @@ def elo_scenario(alice):
     check("aborted game: then EVT LEFT, and NO EVT RATING", e2.line() == "EVT LEFT er1" and e2.silent(0.3))
     check("aborted game: nothing changed for er2", e2.cmd("RATING er2") == "OK RATING er2 %s" % ELO_EXPECTED["er2"])
     e2.close()
+    time.sleep(0.3)
+    alice.drain()
+
+
+class ClientProcess:
+    """The real ./client program, driven through pipes (its output is line buffered)."""
+
+    def __init__(self):
+        import select as _select
+        self._select = _select
+        self.proc = subprocess.Popen([CLIENT, "127.0.0.1", str(PORT)], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, bufsize=0)
+
+    def send(self, text):
+        self.proc.stdin.write((text + "\n").encode())
+
+    def read(self, timeout=0.4):
+        out = b""
+        while self._select.select([self.proc.stdout], [], [], timeout)[0]:
+            data = os.read(self.proc.stdout.fileno(), 4096)
+            if not data:
+                break
+            out += data
+        return out.decode()
+
+    def kill(self):
+        self.proc.kill()
+        self.proc.wait()
+
+
+def client_display_scenario(alice):
+    """The board printed by ./client names the players and their pits. The old display always said
+    'tour : joueur 0', so a challenger who started thought he owned pits 1-6."""
+    print("board display of ./client")
+    seen = set()
+    for attempt in range(14):
+        na, nb = "dp%da" % attempt, "dp%db" % attempt              # na challenges, nb accepts (nb = player1)
+        a, b = ClientProcess(), ClientProcess()
+        a.send("LOGIN " + na); b.send("LOGIN " + nb)
+        time.sleep(0.3); a.read(); b.read()
+        a.send("CHALLENGE " + nb); time.sleep(0.3); a.read(); b.read()
+        b.send("ACCEPT"); time.sleep(0.4)
+        out_a, out_b = a.read(), b.read()
+
+        who = "challenger" if "c'est a vous de jouer" in out_a else "accepter" if "c'est a vous de jouer" in out_b else None
+        check("exactly one of the two displays says it is his turn (%s starts)" % who,
+              who is not None and not ("c'est a vous de jouer" in out_a and "c'est a vous de jouer" in out_b))
+        for name, out in ((na, out_a), (nb, out_b)):
+            check("%s sees the labelled rows (%s: cases 7 a 12, %s: cases 1 a 6)" % (name, na, nb),
+                  ("%s (cases 7 a 12) : 0 points" % na) in out and ("%s (cases 1 a 6) : 0 points" % nb) in out)
+        check("the challenger is told he plays pits 7-12", ("Vous etes %s : vous jouez les cases 7 a 12" % na) in out_a)
+        check("the accepter is told he plays pits 1-6", ("Vous etes %s : vous jouez les cases 1 a 6" % nb) in out_b)
+        check("the real turn is named with its pits",
+              ("Tour de %s (cases 7 a 12)" % na) in out_a if who == "challenger" else ("Tour de %s (cases 1 a 6)" % nb) in out_a)
+
+        mover, other, pit, mover_range = (a, b, 9, "7 a 12") if who == "challenger" else (b, a, 3, "1 a 6")
+        mover.send("MOVE %d" % pit)
+        time.sleep(0.3)
+        out_mover, out_other = mover.read(), other.read()
+        check("the player flagged 'c'est a vous' (cases %s) can play pit %d: OK MOVE" % (mover_range, pit), ("OK MOVE %d" % pit) in out_mover)
+        check("afterwards the OTHER display says it is his turn", "c'est a vous de jouer" in out_other and "c'est a vous de jouer" not in out_mover)
+        seen.add(who)
+
+        if len(seen) == 2 and attempt >= 1:
+            # a spectator learns the names from GAMES
+            sp = ClientProcess()
+            sp.send("LOGIN spect%d" % attempt); time.sleep(0.3); sp.read()
+            sp.send("GAMES"); time.sleep(0.3)
+            games = sp.read()
+            game_id = int(games.split("OK GAMES")[1].split()[1].split(":")[0]) if "OK GAMES 1" in games else 0
+            sp.send("WATCH %d" % game_id); time.sleep(0.4)
+            view = sp.read()
+            check("a spectator also sees names and pits on the rows",
+                  ("%s (cases 7 a 12)" % na) in view and ("%s (cases 1 a 6)" % nb) in view)
+            check("a spectator is not told 'c'est a vous' nor 'Vous etes'", "c'est a vous" not in view and "Vous etes" not in view)
+            sp.kill()
+            for c in (a, b):
+                c.kill()
+            time.sleep(0.3)
+            break
+        for c in (a, b):
+            c.kill()
+        time.sleep(0.3)
+    check("both cases were seen: the challenger starts and the accepter starts", seen == {"challenger", "accepter"})
     time.sleep(0.3)
     alice.drain()
 
@@ -1108,6 +1192,7 @@ def main():
     save_scenario(alice)
     privacy_scenario(alice)
     elo_scenario(alice)
+    client_display_scenario(alice)
 
     four = parallel_games_scenario(alice)
     for c in four:

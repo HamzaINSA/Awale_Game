@@ -1,5 +1,5 @@
-/* net.c - network plumbing shared by the server and the client.
- * Knows nothing about the game or the protocol commands: see net.h. */
+/* net.c: sockets and line buffer, shared by the server and the client.
+ * No game or protocol knowledge here (see net.h). */
 
 #include <assert.h>
 #include <errno.h>
@@ -26,7 +26,7 @@ int create_server_socket(int port)
     }
 
     int opt = 1;
-    if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof opt) < 0) { // allow restarting the server right after it stopped
+    if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof opt) < 0) { // so we can restart right after a stop
         perror("setsockopt");
         close(fd);
         return -1;
@@ -69,9 +69,9 @@ int connect_to_server(const char *ip, int port)
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof addr);
     addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);                  /* no bind(): the OS picks our port */
+    addr.sin_port = htons(port);                  /* no bind(), the OS picks our port */
 
-    if (inet_pton(AF_INET, ip, &addr.sin_addr) != 1) {      /* 1 = success, 0 = bad format */
+    if (inet_pton(AF_INET, ip, &addr.sin_addr) != 1) {      /* 1 = ok, 0 = bad format */
         fprintf(stderr, "connect_to_server: invalid IPv4 address: %s\n", ip);
         close(fd);
         return -1;
@@ -113,7 +113,7 @@ int send_line(int fd, const char *msg)
     return 0;
 }
 
-/* ---------------------------------------------------------- line buffer --- */
+/* line buffer */
 
 void line_buf_init(line_buf_t *lb)
 {
@@ -125,7 +125,7 @@ size_t line_buf_append(line_buf_t *lb, const char *data, size_t n)
 {
     size_t room = MAX_LINE - lb->len;
 
-    if (n > room) n = room;                 /* never write past the end of data[] */
+    if (n > room) n = room;                 /* never write past data[] */
     if (n == 0) return 0;
     memcpy(lb->data + lb->len, data, n);
     lb->len += n;
@@ -135,19 +135,19 @@ size_t line_buf_append(line_buf_t *lb, const char *data, size_t n)
 line_status_t line_buf_next(line_buf_t *lb, char *out)
 {
     for (;;) {
-        /* the buffer is NOT a C string: memchr, never strchr */
+        /* not a C string: use memchr, not strchr */
         char *newline = memchr(lb->data, '\n', lb->len);
 
-        if (lb->discarding) {                       /* skipping the end of a too-long line */
+        if (lb->discarding) {                       /* skipping the end of a too long line */
             if (newline == NULL) {
-                lb->len = 0;                        /* still no '\n': drop everything */
+                lb->len = 0;                        /* no '\n' yet: drop everything */
                 return LINE_NONE;
             }
             size_t consumed = (size_t) (newline - lb->data) + 1;
             memmove(lb->data, lb->data + consumed, lb->len - consumed);
             lb->len -= consumed;
             lb->discarding = 0;
-            continue;                               /* look for the next line */
+            continue;                               /* look at the next line */
         }
 
         if (newline == NULL) {
@@ -156,20 +156,20 @@ line_status_t line_buf_next(line_buf_t *lb, char *out)
                 lb->discarding = 1;
                 return LINE_TOO_LONG;
             }
-            return LINE_NONE;                       /* incomplete line: wait for more bytes */
+            return LINE_NONE;                       /* incomplete line, wait for more */
         }
 
-        size_t consumed = (size_t) (newline - lb->data) + 1;    /* the line + its '\n' */
-        size_t n = consumed - 1;                                /* the line without '\n' */
+        size_t consumed = (size_t) (newline - lb->data) + 1;    /* the line and its '\n' */
+        size_t n = consumed - 1;                                /* the line without its '\n' */
 
-        if (n > 0 && lb->data[n - 1] == '\r') n--;              /* tolerate "\r\n" */
+        if (n > 0 && lb->data[n - 1] == '\r') n--;              /* accept "\r\n" */
         memcpy(out, lb->data, n);
-        out[n] = '\0';                                          /* this '\0' comes from us */
+        out[n] = '\0';
 
-        memmove(lb->data, lb->data + consumed, lb->len - consumed);   /* memmove: overlapping */
+        memmove(lb->data, lb->data + consumed, lb->len - consumed);   /* memmove, the ranges overlap */
         lb->len -= consumed;
 
-        if (n == 0) continue;                       /* empty line: ignored, look at the next one */
+        if (n == 0) continue;                       /* empty line, skip it */
         return LINE_OK;
     }
 }
@@ -179,7 +179,7 @@ int net_read(int fd, line_buf_t *lb)
     char tmp[MAX_LINE];
     size_t room = MAX_LINE - lb->len;
 
-    assert(room > 0);        /* guaranteed if the caller drained with line_buf_next() */
+    assert(room > 0);        /* fine as long as the caller drained with line_buf_next() */
 
     for (;;) {
         ssize_t n = read(fd, tmp, room);
@@ -188,7 +188,7 @@ int net_read(int fd, line_buf_t *lb)
             perror("read");
             return -1;
         }
-        if (n == 0) return 0;                       /* the peer closed: normal disconnection */
+        if (n == 0) return 0;                       /* the peer closed the connection */
         return (int) line_buf_append(lb, tmp, (size_t) n);
     }
 }

@@ -86,7 +86,7 @@ void client_remove_friend(client_t *c, const char *name)
 {
     for (int i = 0; i < c->friend_count; i++) {
         if (strcmp(c->friends[i], name) != 0) continue;
-        for (int j = i; j + 1 < c->friend_count; j++) {                  /* shift the others down */
+        for (int j = i; j + 1 < c->friend_count; j++) {                  /* move the others down */
             memcpy(c->friends[j], c->friends[j + 1], sizeof c->friends[0]);
         }
         c->friend_count--;

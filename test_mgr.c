@@ -1,4 +1,4 @@
-/* test_mgr.c - tests of game_mgr.c (no network: clients are dummy structs). */
+/* test_mgr.c: tests of game_mgr.c and client_mgr.c (no network, clients are dummy structs). */
 
 #include <stdio.h>
 #include "game_mgr.h"

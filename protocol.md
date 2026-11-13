@@ -1,110 +1,116 @@
-# PROTOCOL — Awalé Game Server
+# PROTOCOLE — Serveur de jeu d'Awalé
 
-Version 1.0. Plain-text, line-based, client/server protocol over TCP.
+Version 1.0. Protocole client/serveur en texte, orienté lignes, au-dessus de TCP.
 
-This document is the contract between `client.c` and `server.c`. Both are written
-against it. It is also the reference used to test the server with `nc` before any
-client exists.
+Ce document est le contrat entre `client.c` et `server.c` : les deux sont écrits d'après lui. C'est aussi la
+référence qui permet de tester le serveur avec `nc` avant même qu'un client existe.
+
+> **Convention de langue.** Le protocole lui-même reste en anglais : les verbes (`LOGIN`, `MOVE`…), les mots-clés
+> (`OK`, `ERR`, `EVT`, `FREE`, `BUSY`…) et le texte des erreurs sont envoyés tels quels par le serveur. Ce document
+> les cite sans les traduire et en donne le sens en français.
 
 ---
 
-## 1. Transport rules
+## 1. Règles de transport
 
-| Rule | Value |
-|------|-------|
+| Règle | Valeur |
+|-------|--------|
 | Transport | TCP (`SOCK_STREAM`) |
-| Default port | 9999 |
-| Message = | one line terminated by `\n` (LF) |
-| Trailing `\r` | tolerated on input, stripped; never sent |
-| Encoding | printable ASCII only (0x20–0x7E) + the terminating `\n` |
-| Max line length | **512 bytes** including the `\n` |
-| Verbs | case-insensitive (`LOGIN` = `login`) |
-| Usernames | case-sensitive |
-| Empty line | ignored, no reply |
+| Port par défaut | 9999 |
+| Un message = | une ligne terminée par `\n` (LF) |
+| `\r` final | toléré en entrée et supprimé ; jamais envoyé |
+| Encodage | ASCII imprimable uniquement (0x20–0x7E) + le `\n` final |
+| Longueur maximale d'une ligne | **512 octets**, `\n` compris |
+| Verbes | insensibles à la casse (`LOGIN` = `login`) |
+| Noms d'utilisateur | sensibles à la casse |
+| Ligne vide | ignorée, aucune réponse |
 
-A line longer than 512 bytes is an error: the server replies `ERR 401` and discards
-input up to the next `\n`. It does **not** disconnect the client.
+Une ligne de plus de 512 octets est une erreur : le serveur répond `ERR 401` et ignore ce qui suit jusqu'au prochain
+`\n`. Il ne déconnecte **pas** le client.
 
-> **Why `\n` framing.** TCP is a byte stream with no message boundaries (a `send`
-> does not match a `recv`). The application protocol must delimit messages itself.
-> A newline delimiter is chosen over length-prefixing because all payloads are text,
-> and because it allows testing the whole server with `nc` from day one.
+> **Pourquoi un découpage par `\n`.** TCP est un flux d'octets sans frontières de messages (un `send` ne correspond pas
+> à un `recv`). Le protocole applicatif doit donc délimiter lui-même ses messages. Un délimiteur `\n` est préféré à un
+> préfixe de longueur parce que toutes les données sont du texte, et parce qu'il permet de tester tout le serveur avec
+> `nc` dès le premier jour.
 
 ---
 
-## 2. Message grammar
+## 2. Grammaire des messages
 
 ```
-<VERB> [<arg1>] [<arg2>] [<free text>]
+<VERBE> [<arg1>] [<arg2>] [<texte libre>]
 ```
 
-- Arguments are separated by **one or more spaces**.
-- Only the commands `MSG` and `BIO ADD` take a **free-text tail**: everything after
-  their fixed arguments is one single argument, spaces included.
-- Every other command splits on whitespace. Extra arguments are an error (`ERR 402`).
+- Les arguments sont séparés par **un ou plusieurs espaces**.
+- Seules les commandes `MSG` et `BIO ADD` acceptent une **fin de ligne en texte libre** : tout ce qui suit leurs
+  arguments fixes forme un seul argument, espaces compris.
+- Toutes les autres commandes découpent la ligne sur les espaces. Un argument en trop est une erreur (`ERR 402`).
 
-### Username rules
+### Règles des noms d'utilisateur
 
-- 1 to 16 characters
-- allowed: `A-Z`, `a-z`, `0-9`, `_`, `-`
-- **no spaces** (this is what keeps the parser trivial)
+- 1 à 16 caractères
+- autorisés : `A-Z`, `a-z`, `0-9`, `_`, `-`
+- **pas d'espace** (c'est ce qui garde l'analyse très simple)
 
-### Free text rules
+### Règles du texte libre
 
-- 1 to 400 characters
-- printable ASCII only
-
----
-
-## 3. The three message families
-
-| Family | Direction | Prefix | Triggered by |
-|--------|-----------|--------|--------------|
-| **Request** | client → server | a verb | the user typing a command |
-| **Reply** | server → client | `OK` or `ERR` | answers the request just sent |
-| **Event** | server → client | `EVT` | **nothing the client asked for**: an incoming challenge, the opponent's move, a chat message |
-
-**This distinction is the reason the client must multiplex.** The client cannot simply
-`write` then `read` the answer: an event may arrive at any moment, including while the
-user is typing. The client runs `select()` on `stdin` and the socket.
-
-Rules:
-- A request produces **exactly one** `OK` or `ERR` line to its sender.
-- Events are independent and may arrive at any time, to any client.
-- `EVT` lines are never a reply to anything.
+- 1 à 400 caractères
+- ASCII imprimable uniquement
 
 ---
 
-## 4. Client states
+## 3. Les trois familles de messages
+
+| Famille | Sens | Préfixe | Déclenchée par |
+|---------|------|---------|----------------|
+| **Requête** | client → serveur | un verbe | l'utilisateur qui tape une commande |
+| **Réponse** | serveur → client | `OK` ou `ERR` | répond à la requête qui vient d'être envoyée |
+| **Événement** | serveur → client | `EVT` | **rien de ce que le client a demandé** : un défi reçu, le coup de l'adversaire, un message |
+
+**Cette distinction est la raison pour laquelle le client doit surveiller plusieurs sources à la fois.** Le client ne
+peut pas se contenter d'un `write` suivi d'un `read` : un événement peut arriver à tout moment, y compris pendant que
+l'utilisateur tape. Le client exécute donc `select()` sur `stdin` et sur la socket.
+
+Règles :
+- Une requête produit **exactement une** ligne `OK` ou `ERR` pour son expéditeur.
+- Les événements sont indépendants et peuvent arriver à tout moment, pour n'importe quel client.
+- Une ligne `EVT` n'est jamais la réponse à quoi que ce soit.
+
+---
+
+## 4. États d'un client
 
 ```
                  LOGIN
    CONNECTED ──────────────► LOGGED_IN ◄─────────────┐
        │                      │     ▲                │
-       │                CHALLENGE    │ game over     │
-       │                      ▼      │               │
-       │                  (pending challenge)        │
+       │                CHALLENGE    │ fin de partie  │
+       │                      ▼      │                │
+       │              (défi en attente)              │
        │                      │                      │
        │                   ACCEPT                    │
        │                      ▼                      │
        │                   IN_GAME ──────────────────┘
        │
-       └── QUIT / disconnect ──► (removed)
+       └── QUIT / déconnexion ──► (supprimé)
 ```
 
-- `CONNECTED` — socket open, no username yet. Only `LOGIN` and `QUIT` are accepted.
-- `LOGGED_IN` — in the lobby. May challenge, chat, watch, read bios.
-- `IN_GAME` — playing. May still chat and read bios, may **not** challenge or watch.
+- `CONNECTED` : socket ouverte, pas encore de nom. Seules `LOGIN` et `QUIT` sont acceptées.
+- `LOGGED_IN` : dans le salon. Peut défier, écrire, regarder une partie, lire les bios.
+- `IN_GAME` : en train de jouer. Peut encore écrire et lire les bios, mais **ne peut pas** défier ni regarder une partie.
 
-A pending challenge is a **flag**, not a state: the challenger stays `LOGGED_IN`.
-Spectating is a **field** (`watching = game_id`), not a state: a spectator stays
-`LOGGED_IN` and may be challenged.
+Un défi en attente est un **indicateur**, pas un état : le défieur reste `LOGGED_IN`.
+Regarder une partie est un **champ** (`watching = game_id`), pas un état : un spectateur reste `LOGGED_IN` et peut
+être défié.
 
-Any command issued from the wrong state returns `ERR 403`.
+Toute commande émise depuis un mauvais état renvoie `ERR 403`.
 
 ---
 
-## 5. Commands
+## 5. Commandes
+
+Dans les blocs de description : `Request` = requête, `State` = états autorisés, `Success` = réponse en cas de succès,
+`Errors` = erreurs possibles, `Effect` = effet, `Event` = événement envoyé.
 
 ### 5.1 Session
 
@@ -114,22 +120,22 @@ Any command issued from the wrong state returns `ERR 403`.
   Request : LOGIN <username>
   State   : CONNECTED
   Success : OK LOGIN <username>
-  Errors  : 101 username already taken
-            102 invalid username
-            403 already logged in
+  Errors  : 101 username already taken          (nom déjà pris)
+            102 invalid username                (nom invalide)
+            403 already logged in               (déjà connecté)
   Effect  : CONNECTED -> LOGGED_IN
-  Event   : EVT JOIN <username>   broadcast to every other logged-in client
+  Event   : EVT JOIN <username>   envoyé à tous les autres clients connectés
 ```
 
 #### QUIT
 
 ```
   Request : QUIT
-  State   : any
+  State   : tous
   Success : OK BYE
-  Effect  : the server closes the connection after sending the reply.
-            If the client was in a game, the game is aborted (see 5.3).
-  Event   : EVT LEFT <username>   broadcast to every other logged-in client
+  Effect  : le serveur ferme la connexion après avoir envoyé la réponse.
+            Si le client était en partie, la partie est abandonnée (voir 5.4 et 8.4).
+  Event   : EVT LEFT <username>   envoyé à tous les autres clients connectés
 ```
 
 #### WHO
@@ -138,10 +144,10 @@ Any command issued from the wrong state returns `ERR 403`.
   Request : WHO
   State   : LOGGED_IN, IN_GAME
   Success : OK WHO <username> <state>
-  Purpose : debugging. Returns the caller's own username and state.
+  Purpose : débogage. Renvoie le nom et l'état de celui qui interroge.
 ```
 
-### 5.2 Lobby
+### 5.2 Salon
 
 #### LIST
 
@@ -149,9 +155,8 @@ Any command issued from the wrong state returns `ERR 403`.
   Request : LIST
   State   : LOGGED_IN, IN_GAME
   Success : OK LIST <n> <user1>:<state1> <user2>:<state2> ...
-  Note    : <n> is the number of entries. <state> is FREE or BUSY.
-            BUSY means the player is currently in a game.
-            The caller is included in the list.
+  Note    : <n> est le nombre d'entrées. <state> vaut FREE (disponible) ou BUSY (en partie).
+            Celui qui interroge figure dans la liste.
   Example : OK LIST 3 alice:FREE bob:BUSY hamza:FREE
 ```
 
@@ -161,13 +166,13 @@ Any command issued from the wrong state returns `ERR 403`.
   Request : MSG <username> <text>
   State   : LOGGED_IN, IN_GAME
   Success : OK MSG <username>
-  Errors  : 201 no such user
-            404 empty message, invalid text (not 1-400 printable ASCII),
-                or message to yourself
-  Event   : EVT MSG <from> <text>   sent to the recipient
-  Note    : <text> is the free-text tail, spaces included.
-            Works in the lobby and during a game. The recipient always knows the
-            sender from the <from> field, so there is nothing to disambiguate.
+  Errors  : 201 no such user                    (destinataire inconnu)
+            404 invalid argument                (message vide, texte invalide — pas 1 à 400 caractères
+                                                 ASCII imprimables —, ou message à soi-même)
+  Event   : EVT MSG <from> <text>   envoyé au destinataire
+  Note    : <text> est la fin de ligne en texte libre, espaces compris.
+            Fonctionne au salon et pendant une partie. Le destinataire connaît toujours
+            l'expéditeur grâce au champ <from> : il n'y a rien à désambiguïser.
 ```
 
 #### BIO
@@ -175,64 +180,66 @@ Any command issued from the wrong state returns `ERR 403`.
 ```
   Request : BIO ADD <text>
   State   : LOGGED_IN, IN_GAME
-  Success : OK BIO <n>            <n> = number of lines now stored
-  Errors  : 105 bio is full (10 lines max)
-  Effect  : appends one line to the caller's bio
+  Success : OK BIO <n>            <n> = nombre de lignes maintenant enregistrées
+  Errors  : 105 bio is full       (bio pleine, 10 lignes au maximum)
+            404 invalid argument  (ligne vide, trop longue ou contenant « | »)
+  Effect  : ajoute une ligne à la bio de celui qui écrit
 
   Request : BIO CLEAR
   Success : OK BIO 0
-  Effect  : erases the caller's bio
+  Effect  : efface la bio de celui qui écrit
 
   Request : BIO GET <username>
   Success : OK BIO <username> <n> <line1>|<line2>|...
   Errors  : 201 no such user
-  Note    : lines are joined with the '|' character, which is therefore
-            forbidden inside a bio line (rejected with ERR 404).
-            A bio line is 1 to 40 printable ASCII characters (not 400 like MSG):
-            10 lines of 40 characters plus the separators and the reply prefix
-            stay below the 512-byte line limit, so BIO GET is always ONE line.
+  Note    : les lignes sont jointes par le caractère « | », qui est donc interdit
+            dans une ligne de bio (refusé avec ERR 404).
+            Une ligne de bio fait de 1 à 40 caractères ASCII imprimables (et non 400 comme MSG) :
+            10 lignes de 40 caractères, plus les séparateurs et le début de la réponse,
+            restent sous la limite de 512 octets, donc BIO GET tient toujours sur UNE seule ligne.
 ```
 
-> **Why `BIO ADD` line by line.** A multi-line input mode would require the server to
-> leave the one-command-per-line model and track a sub-state per client. Appending one
-> line per command keeps the parser uniform and costs nothing to the user.
+> **Pourquoi `BIO ADD` ligne par ligne.** Un mode de saisie sur plusieurs lignes obligerait le serveur à abandonner le
+> modèle « une commande par ligne » et à suivre un sous-état par client. Ajouter une ligne par commande garde un
+> analyseur uniforme et ne coûte rien à l'utilisateur.
 
-### 5.3 Matchmaking
+### 5.3 Mise en relation
 
 #### CHALLENGE
 
 ```
   Request : CHALLENGE <username>
-  State   : LOGGED_IN, no pending challenge
+  State   : LOGGED_IN, sans défi en attente
   Success : OK CHALLENGE <username>
   Errors  : 201 no such user
-            202 cannot challenge yourself
-            203 target is already in a game
-            204 you already have a pending challenge
-            205 target already has a pending challenge
-  Effect  : records a pending challenge from caller to target
-  Event   : EVT CHALLENGE <from>   sent to the target
+            202 cannot challenge yourself                (on ne peut pas se défier soi-même)
+            203 target is already in a game              (la cible est déjà en partie)
+            204 you already have a pending challenge     (vous avez déjà un défi en attente)
+            205 target already has a pending challenge   (la cible a déjà un défi en attente)
+  Effect  : enregistre un défi en attente du joueur vers la cible
+  Event   : EVT CHALLENGE <from>   envoyé à la cible
 ```
 
-A pending challenge is cancelled if either player disconnects.
+Un défi en attente est annulé si l'un des deux joueurs se déconnecte, ou s'il entre dans une autre partie.
 
 #### ACCEPT / REFUSE
 
 ```
   Request : ACCEPT
-  State   : LOGGED_IN, a challenge is pending for the caller
+  State   : LOGGED_IN, un défi est en attente pour celui qui écrit
   Success : OK ACCEPT <game_id>
-  Errors  : 206 no pending challenge
-  Effect  : both players -> IN_GAME, a game is created,
-            the server draws the first player at random
+  Errors  : 206 no pending challenge            (aucun défi en attente)
+  Effect  : les deux joueurs passent IN_GAME, une partie est créée,
+            le serveur tire au hasard le premier joueur
   Events  : EVT START <game_id> <player1> <player2> <first_player>
-              sent to both players (player1 owns pits 1-6, player2 owns pits 7-12)
-            EVT BOARD ...   (see 5.4) sent to both players
+              envoyé aux deux joueurs. player1 est celui qui a ACCEPTÉ (cases 1 à 6),
+              player2 est le défieur (cases 7 à 12).
+            EVT BOARD ...   (voir 5.4) envoyé aux deux joueurs
 
   Request : REFUSE
   Success : OK REFUSE
   Errors  : 206 no pending challenge
-  Event   : EVT REFUSED <username>   sent to the challenger
+  Event   : EVT REFUSED <username>   envoyé au défieur
 ```
 
 #### GAMES / WATCH / UNWATCH
@@ -241,109 +248,111 @@ A pending challenge is cancelled if either player disconnects.
   Request : GAMES
   State   : LOGGED_IN, IN_GAME
   Success : OK GAMES <n> <id1>:<p1>:<p2> <id2>:<p3>:<p4> ...
-  Example : OK GAMES 2 1:alice:bob 2:carol:dave
+  Example : OK GAMES 2 1:alice:bob 2:carol:dave      (le premier nom est celui qui a accepté)
 
   Request : WATCH <game_id>
-  State   : LOGGED_IN (a player in a game cannot watch another game)
+  State   : LOGGED_IN (un joueur en partie ne peut pas regarder une autre partie)
   Success : OK WATCH <game_id>
-  Errors  : 207 no such game
-            403 you are in a game
-  Effect  : the caller is added to the game's spectator list
-  Event   : EVT BOARD ...   sent immediately to the new spectator
+  Errors  : 207 no such game                    (partie inconnue)
+            402 malformed command               (l'identifiant n'est pas un nombre)
+            403 command not allowed in your current state   (vous êtes en partie)
+  Effect  : celui qui écrit est ajouté aux spectateurs de la partie
+  Event   : EVT BOARD ...   envoyé immédiatement au nouveau spectateur
 
   Request : UNWATCH
+  State   : LOGGED_IN
   Success : OK UNWATCH
-  Errors  : 208 you are not watching any game
+  Errors  : 208 not watching any game           (vous ne regardez aucune partie)
 ```
 
-A client watches at most one game at a time. `WATCH` while already watching replaces
-the previous one.
+Un client regarde au plus une partie à la fois. Un `WATCH` pendant qu'il en regarde déjà une remplace la précédente.
 
-A game that the caller may not watch (see PRIVATE below) is **invisible**: it is absent
-from `GAMES`, and `WATCH` answers `207` as if it did not exist, so that nothing leaks about
-who plays whom. A player always sees his own game in `GAMES`.
+Une partie que celui qui interroge n'a pas le droit de regarder (voir PRIVATE plus bas) est **invisible** : elle est absente
+de `GAMES`, et `WATCH` répond `207` comme si elle n'existait pas, afin que rien ne fuite sur qui joue contre qui. Un
+joueur voit toujours sa propre partie dans `GAMES`.
 
 #### PRIVATE / FRIEND
 
 ```
   Request : PRIVATE [ON|OFF]
   State   : LOGGED_IN, IN_GAME
-  Success : OK PRIVATE ON | OK PRIVATE OFF      (PRIVATE alone only reports the mode)
-  Errors  : 402 anything else than ON / OFF
-  Effect  : while ON, my games can only be watched by the users of my friend list
+  Success : OK PRIVATE ON | OK PRIVATE OFF      (PRIVATE seul indique seulement le mode)
+  Errors  : 402 malformed command               (autre chose que ON / OFF)
+  Effect  : tant que le mode est ON, mes parties ne peuvent être regardées que par les gens de ma liste d'amis
 
   Request : FRIEND ADD <username>
   State   : LOGGED_IN, IN_GAME
-  Success : OK FRIEND <n>              <n> = number of friends now (adding twice is harmless)
-  Errors  : 201 no such user (he must be logged in now)
-            404 you cannot add yourself
-            106 friend list is full (10 max)
+  Success : OK FRIEND <n>              <n> = nombre d'amis maintenant (ajouter deux fois est sans effet)
+  Errors  : 201 no such user           (l'utilisateur doit être connecté)
+            404 invalid argument       (on ne peut pas s'ajouter soi-même)
+            106 friend list is full    (liste pleine, 10 amis au maximum)
 
   Request : FRIEND DEL <username>
-  Success : OK FRIEND <n>              (deleting someone who is not a friend is harmless)
+  Success : OK FRIEND <n>              (retirer quelqu'un qui n'est pas ami est sans effet)
 
   Request : FRIEND LIST
   Success : OK FRIEND <n> <name1> <name2> ...
 
-  Event   : EVT UNWATCH <game_id>      sent to a spectator who may no longer watch the game
+  Event   : EVT UNWATCH <game_id>      envoyé à un spectateur qui n'a plus le droit de regarder la partie
 ```
 
-The rule: a game can be watched by X only if, **for each of its two players**, the private
-mode is OFF or X is in that player's friend list. The friend list is **one-way** ("my friends
-may watch my games") and says nothing about what the friend allows.
+La règle : une partie ne peut être regardée par X que si, **pour chacun de ses deux joueurs**, le mode privé est OFF ou
+X figure dans la liste d'amis de ce joueur. La liste d'amis est **à sens unique** (« mes amis peuvent regarder mes
+parties ») et ne dit rien de ce que l'ami autorise lui-même.
 
-`PRIVATE ON` or `FRIEND DEL` during a game removes at once the spectators who lost the right
-(`EVT UNWATCH <game_id>`, they watch nothing any more). A game where one of the players is
-private **when it ends is not saved** on the server (see README).
+`PRIVATE ON` ou `FRIEND DEL` pendant une partie retire aussitôt les spectateurs qui ont perdu le droit
+(`EVT UNWATCH <game_id>`, ils ne regardent plus rien). Une partie dont l'un des joueurs est en mode privé **quand elle
+se termine n'est pas sauvegardée** sur le serveur (voir `MANUAL.md`, §5.9).
 
-Friend lists and the private mode are kept in memory and are lost when the user disconnects.
-A username is not an identity (there is no password): once `bob` has left, anybody can log in
-as `bob` and inherit his place in a friend list.
+Les listes d'amis et le mode privé sont gardés en mémoire et perdus quand l'utilisateur se déconnecte. Un nom
+d'utilisateur n'est pas une identité (il n'y a pas de mot de passe) : une fois que `bob` est parti, n'importe qui peut se
+connecter sous le nom `bob` et hériter de sa place dans une liste d'amis.
 
 #### RANK / RATING (Elo)
 
 ```
   Request : RANK
   State   : LOGGED_IN, IN_GAME
-  Success : OK RANK <n> <name>:<rating>:<wins>:<losses>:<draws> ...    the 10 best, best first
+  Success : OK RANK <n> <name>:<rating>:<wins>:<losses>:<draws> ...    les 10 meilleurs, le meilleur d'abord
   Example : OK RANK 2 alice:1016:1:0:0 bob:984:0:1:0
 
   Request : RATING <username>
   State   : LOGGED_IN, IN_GAME
   Success : OK RATING <username> <rating> <wins> <losses> <draws>
-  Errors  : 201 the user has never played a rated game and is not connected
+  Errors  : 201 no such user           (l'utilisateur n'a jamais joué de partie notée et n'est pas connecté)
 
-  Event   : EVT RATING <game_id> <old> <new>   sent to EACH player after EVT OVER
-            (his own old and new rating)
+  Event   : EVT RATING <game_id> <old> <new>   envoyé à CHAQUE joueur après EVT OVER
+            (sa propre ancienne et nouvelle note)
 ```
 
-Every player starts at 1000. After a game that ended normally (win or draw) the two ratings are
-recomputed with the Elo formula (K = 32; a draw counts for half a point); what one gains the other
-loses. A game that ended with `ABORT` is **not rated**. The ratings are kept by the server in
-`<save_dir>/ratings.txt` and survive a restart. A connected player who never played has 1000.
+Chaque joueur commence à 1000. Après une partie terminée normalement (victoire ou égalité), les deux notes sont
+recalculées avec la formule Elo (K = 32 ; une égalité vaut un demi-point) ; ce que l'un gagne, l'autre le perd. Une
+partie terminée par `ABORT` n'est **pas notée**. Les notes sont conservées par le serveur dans
+`<dossier_de_sauvegarde>/ratings.txt` et survivent à un redémarrage. Un joueur connecté qui n'a jamais joué a 1000.
 
-### 5.4 Playing
+### 5.4 Jouer
 
 #### MOVE
 
 ```
   Request : MOVE <pit>
-  State   : IN_GAME, and it is the caller's turn
+  State   : IN_GAME, et c'est le tour de celui qui écrit
   Success : OK MOVE <pit>
-  Errors  : 301 not your turn
-            302 pit out of range (1-12)
-            303 this pit is not yours
-            304 pit is empty
-            305 illegal move (would starve the opponent)
-            306 you are not in a game
-  Events  : EVT BOARD ...     sent to both players and all spectators
-            EVT OVER ...      if the move ends the game
+  Errors  : 301 not your turn                   (ce n'est pas votre tour)
+            302 pit out of range (1-12)         (case hors de 1 à 12)
+            303 this pit is not yours           (cette case n'est pas à vous)
+            304 pit is empty                    (case vide)
+            305 illegal move (would starve the opponent)   (coup illégal : règle de famine)
+            402 malformed command               (<pit> n'est pas un nombre)
+            403 command not allowed in your current state  (vous n'êtes pas en partie)
+  Events  : EVT BOARD ...     envoyé aux deux joueurs et à tous les spectateurs
+            EVT OVER ...      si le coup termine la partie
 ```
 
-Pits are numbered **1 to 12 absolutely**, counter-clockwise:
+Les cases sont numérotées **de 1 à 12 de façon absolue**, dans le sens inverse des aiguilles d'une montre :
 
 ```
-        player2 (pits 7-12)
+        joueur2 (cases 7-12)
      12   11   10    9    8    7
    +----+----+----+----+----+----+
    |    |    |    |    |    |    |
@@ -351,110 +360,128 @@ Pits are numbered **1 to 12 absolutely**, counter-clockwise:
    |    |    |    |    |    |    |
    +----+----+----+----+----+----+
       1    2    3    4    5    6
-        player1 (pits 1-6)
+        joueur1 (cases 1-6)
 ```
 
-Sowing goes `1 → 2 → ... → 12 → 1 → ...`.
+Le semis suit `1 → 2 → ... → 12 → 1 → ...`.
 
-> **Why absolute numbering.** Relative numbering (each player sees 1-6) would require
-> a translation on every message, in both directions, and would make spectator display
-> ambiguous. Absolute numbering means the server never translates anything.
+> **Pourquoi une numérotation absolue.** Une numérotation relative (chaque joueur voit 1 à 6) imposerait une traduction à
+> chaque message, dans les deux sens, et rendrait l'affichage du spectateur ambigu. Avec une numérotation absolue, le
+> serveur ne traduit jamais rien.
 
-#### BOARD event
+#### Événement BOARD
 
 ```
   EVT BOARD <game_id> <p1> <p2> ... <p12> <score1> <score2> <turn_username>
-  Example : EVT BOARD 1 4 4 0 5 5 5 4 4 4 4 4 4 0 0 bob
+  Example : EVT BOARD 1 4 4 0 5 5 5 5 4 4 4 4 4 0 0 alice
 ```
 
-**The board is one line of numbers. Rendering is the client's job.** This keeps the
-one-message-per-line invariant and keeps all display code out of the server.
+`<p1>` à `<p12>` sont les graines de chaque case, `<score1>` est le score du joueur 1 (celui qui a accepté), `<score2>`
+celui du joueur 2, `<turn_username>` le nom de celui qui doit jouer.
 
-#### GAME OVER event
+**Le plateau est une ligne de nombres. Son affichage est l'affaire du client.** Cela préserve l'invariant « un message =
+une ligne » et garde tout le code d'affichage hors du serveur.
+
+#### Événement GAME OVER
 
 ```
   EVT OVER <game_id> <score1> <score2> <result>
   <result> : WIN <username> | DRAW | ABORT <username>
   Example  : EVT OVER 1 25 23 WIN alice
-             EVT OVER 1 12 10 ABORT bob       (bob disconnected)
+             EVT OVER 1 12 10 ABORT bob       (bob s'est déconnecté)
 ```
 
-Sent to both players and all spectators. Both players return to `LOGGED_IN`,
-spectators stop watching.
+Envoyé aux deux joueurs et à tous les spectateurs. Les deux joueurs retournent à `LOGGED_IN`, les spectateurs cessent
+de regarder.
 
-#### SHOW
+#### SHOW (non implémentée)
 
 ```
   Request : SHOW
-  State   : IN_GAME, or watching a game
-  Success : OK SHOW, immediately followed by one EVT BOARD line
-  Errors  : 403 you are neither playing nor watching
-  Purpose : re-request the board after reconnecting or clearing the screen
+  State   : IN_GAME, ou en train de regarder une partie
+  Success : OK SHOW, immédiatement suivi d'une ligne EVT BOARD
+  Errors  : 403 vous ne jouez ni ne regardez aucune partie
+  Purpose : redemander le plateau après une reconnexion ou un effacement de l'écran
 ```
 
----
-
-## 6. Error codes
-
-| Code | Meaning |
-|------|---------|
-| **1xx** | **session** |
-| 101 | username already taken |
-| 102 | invalid username |
-| 105 | bio is full |
-| 106 | friend list is full |
-| **2xx** | **lobby and matchmaking** |
-| 201 | no such user |
-| 202 | cannot challenge yourself |
-| 203 | target is already in a game |
-| 204 | you already have a pending challenge |
-| 205 | target already has a pending challenge |
-| 206 | no pending challenge |
-| 207 | no such game |
-| 208 | not watching any game |
-| **3xx** | **game** |
-| 301 | not your turn |
-| 302 | pit out of range |
-| 303 | this pit is not yours |
-| 304 | pit is empty |
-| 305 | illegal move: would starve the opponent |
-| **4xx** | **syntax and state** |
-| 401 | line too long |
-| 402 | malformed command |
-| 403 | command not allowed in your current state |
-| 404 | invalid argument |
-
-Format: `ERR <code> <human readable message>`. The client may branch on the code; the
-message is for the user and may change without breaking anything.
+Cette commande est spécifiée mais **n'est pas implémentée** dans cette version : le serveur répond `ERR 402` (verbe
+inconnu).
 
 ---
 
-## 7. Game rules encoded by the server
+## 6. Codes d'erreur
 
-The server is the only authority. The client never validates a move.
+Le texte qui suit le code est envoyé **en anglais** par le serveur ; la colonne de droite en donne le sens.
 
-- 12 pits, 4 seeds each at start (48 seeds total).
-- Sowing is counter-clockwise, one seed per pit.
-- If a lap would reach 12 or more seeds, the **starting pit is skipped**.
-- **Capture:** if the last seed lands in an opponent pit that then holds 2 or 3 seeds,
-  those seeds are captured; capture continues backwards while the previous pit also
-  belongs to the opponent and holds 2 or 3 seeds.
-- **Starvation rule:** a move that would leave the opponent with no seeds is illegal
-  if a legal alternative exists (`ERR 305`).
-- **End of game:** a player reaching **25 points** wins. If a player has no legal move,
-  the opponent captures all remaining seeds. 24–24 is a draw.
+| Code | Texte envoyé par le serveur | Signification |
+|------|-----------------------------|---------------|
+| **1xx** | | **session** |
+| 101 | username already taken | nom d'utilisateur déjà pris |
+| 102 | invalid username | nom d'utilisateur invalide |
+| 105 | bio is full | bio pleine (10 lignes) |
+| 106 | friend list is full | liste d'amis pleine (10 amis) |
+| **2xx** | | **salon et mise en relation** |
+| 201 | no such user | utilisateur inconnu |
+| 202 | cannot challenge yourself | on ne peut pas se défier soi-même |
+| 203 | target is already in a game | la cible est déjà en partie |
+| 204 | you already have a pending challenge | vous avez déjà un défi en attente |
+| 205 | target already has a pending challenge | la cible a déjà un défi en attente |
+| 206 | no pending challenge | aucun défi en attente |
+| 207 | no such game | partie inconnue (ou invisible pour vous) |
+| 208 | not watching any game | vous ne regardez aucune partie |
+| **3xx** | | **jeu** |
+| 301 | not your turn | ce n'est pas votre tour |
+| 302 | pit out of range (1-12) | case hors de 1 à 12 |
+| 303 | this pit is not yours | cette case n'est pas à vous |
+| 304 | pit is empty | case vide |
+| 305 | illegal move (would starve the opponent) | coup illégal : règle de famine |
+| **4xx** | | **syntaxe et état** |
+| 401 | line too long | ligne trop longue |
+| 402 | malformed command | commande mal formée ou verbe inconnu |
+| 403 | command not allowed in your current state | commande interdite dans l'état actuel |
+| 404 | invalid argument | argument invalide |
+| **5xx** | | **serveur** |
+| 501 | server full | serveur plein (la connexion est fermée) |
+
+Format : `ERR <code> <message lisible>`. Le client peut se brancher sur le code ; le message est destiné à l'utilisateur
+et peut changer sans rien casser.
 
 ---
 
-## 8. Example sessions
+## 7. Règles du jeu appliquées par le serveur
 
-### 8.1 Login and lobby
+Le serveur est la seule autorité. Le client ne valide jamais un coup. Les règles sont celles de `awale.c` :
+
+- 12 cases (numérotées de 1 à 12 dans le protocole), 4 graines chacune au départ (48 graines en tout).
+  Le joueur 1 (celui qui a accepté le défi) possède les cases 1 à 6, le joueur 2 les cases 7 à 12.
+- Un coup vide une case et sème ses graines une à une dans les cases suivantes (numéros croissants, 12 est suivie de 1).
+  À partir de 12 graines, la **case de départ est sautée**.
+- **Capture** : si la dernière graine tombe dans une case de l'adversaire qui contient alors 2 ou 3 graines, ces graines
+  sont prises ; la capture continue en arrière tant que la case précédente appartient aussi à l'adversaire et contient 2
+  ou 3 graines.
+- **Rafle totale** : un coup qui capturerait toute la rangée de l'adversaire est autorisé, mais ne capture rien.
+- **Règle de famine** : quand l'adversaire n'a plus aucune graine, le coup doit lui en donner ; un coup qui ne le fait pas
+  est illégal (`ERR 305`).
+- **Fin de partie** : un joueur qui atteint **25 points** gagne aussitôt. La partie s'arrête aussi quand le joueur qui doit
+  jouer n'a aucun coup possible, ou quand il reste 3 graines ou moins sur le plateau : chaque joueur garde alors les
+  graines de son côté, et le meilleur score gagne (scores égaux : égalité).
+- Les règles n'ont pas de règle de répétition : une partie peut durer indéfiniment avec quelques graines qui tournent
+  (le serveur ne sauvegarde une partie que si elle se termine en 1000 coups ou moins).
+
+---
+
+## 8. Exemples de sessions
+
+Notation : `C->S` = client vers serveur, `S->C` = serveur vers ce client, `S->A` = serveur vers le client A (alice),
+`S->B` = vers le client B (bob).
+
+### 8.1 Connexion et salon
 
 ```
 C->S  LOGIN alice
 S->C  OK LOGIN alice
 
-C->S  LOGIN bob                      (second client)
+C->S  LOGIN bob                      (deuxième client)
 S->C  OK LOGIN bob
 S->A  EVT JOIN bob
 
@@ -466,7 +493,9 @@ S->C  OK MSG bob
 S->B  EVT MSG alice hello, want a game ?
 ```
 
-### 8.2 Challenge and first move
+### 8.2 Défi et premier coup
+
+alice défie bob, et bob accepte : **bob est donc le joueur 1** (cases 1 à 6) et alice le joueur 2 (cases 7 à 12).
 
 ```
 A->S  CHALLENGE bob
@@ -475,54 +504,57 @@ S->B  EVT CHALLENGE alice
 
 B->S  ACCEPT
 S->B  OK ACCEPT 1
-S->A  EVT START 1 alice bob bob
-S->B  EVT START 1 alice bob bob
+S->A  EVT START 1 bob alice bob
+S->B  EVT START 1 bob alice bob
 S->A  EVT BOARD 1 4 4 4 4 4 4 4 4 4 4 4 4 0 0 bob
 S->B  EVT BOARD 1 4 4 4 4 4 4 4 4 4 4 4 4 0 0 bob
 
-A->S  MOVE 3
+A->S  MOVE 9
 S->A  ERR 301 not your turn
 
-B->S  MOVE 8
-S->B  OK MOVE 8
-S->A  EVT BOARD 1 4 4 4 4 4 4 4 0 5 5 5 5 0 0 alice
-S->B  EVT BOARD 1 4 4 4 4 4 4 4 0 5 5 5 5 0 0 alice
+B->S  MOVE 3
+S->B  OK MOVE 3
+S->A  EVT BOARD 1 4 4 0 5 5 5 5 4 4 4 4 4 0 0 alice
+S->B  EVT BOARD 1 4 4 0 5 5 5 5 4 4 4 4 4 0 0 alice
 ```
 
-### 8.3 Spectating
+### 8.3 Spectateur
 
 ```
 C->S  GAMES
-S->C  OK GAMES 1 1:alice:bob
+S->C  OK GAMES 1 1:bob:alice
 
 C->S  WATCH 1
 S->C  OK WATCH 1
-S->C  EVT BOARD 1 4 4 4 4 4 4 4 0 5 5 5 5 0 0 alice
+S->C  EVT BOARD 1 4 4 0 5 5 5 5 4 4 4 4 4 0 0 alice
 
-      ... carol now receives every EVT BOARD of game 1 ...
+      ... carol reçoit maintenant chaque EVT BOARD de la partie 1 ...
 ```
 
-### 8.4 Disconnection mid-game
+### 8.4 Déconnexion en pleine partie
 
 ```
-      (bob's socket closes abruptly)
+      (la socket de bob se ferme brutalement)
 S->A  EVT OVER 1 12 10 ABORT bob
-S->C  EVT OVER 1 12 10 ABORT bob      (spectator)
+S->C  EVT OVER 1 12 10 ABORT bob      (spectateur)
 S->A  EVT LEFT bob
 ```
 
-Alice returns to `LOGGED_IN`, carol stops watching, the server keeps running.
+alice retourne à `LOGGED_IN`, carol cesse de regarder, le serveur continue de fonctionner. Une partie abandonnée n'est ni
+sauvegardée ni notée.
 
 ---
 
-## 9. Implementation checklist
+## 9. Liste de contrôle d'implémentation
 
-- [ ] Verbs compared with `strcasecmp`
-- [ ] Input line buffered **per client** until `\n` is found
-- [ ] Line longer than 512 bytes -> `ERR 401`, discard up to next `\n`, do not disconnect
-- [ ] Every command checks the caller's state before anything else
-- [ ] `MSG` and `BIO ADD` take the rest of the line as one argument
-- [ ] `|` rejected inside bio lines
-- [ ] One single `remove_client()` handling: client table, pending challenges,
-      active game, every spectator list
-- [ ] Every `OK`/`ERR` goes to exactly one client; every `EVT` to a defined set
+Tous ces points sont réalisés et couverts par les tests (`test_srv.py`, tests unitaires).
+
+- [x] Verbes comparés avec `strcasecmp`
+- [x] Ligne d'entrée mise en tampon **par client** jusqu'à ce qu'un `\n` soit trouvé
+- [x] Ligne de plus de 512 octets → `ERR 401`, on ignore jusqu'au prochain `\n`, on ne déconnecte pas
+- [x] Chaque commande vérifie l'état de celui qui écrit avant toute autre chose
+- [x] `MSG` et `BIO ADD` prennent la fin de la ligne comme un seul argument
+- [x] `|` refusé dans les lignes de bio
+- [x] Un seul endroit où un client disparaît (`client_release`, appelé après la boucle) : table des clients,
+      défis en attente, partie en cours, spectateurs
+- [x] Chaque `OK`/`ERR` va à exactement un client ; chaque `EVT` à un ensemble défini

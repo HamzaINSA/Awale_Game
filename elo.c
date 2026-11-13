@@ -76,7 +76,7 @@ int ratings_top(const rating_table_t *t, int max, const rating_t **out)
 {
     int n = 0;
 
-    for (int i = 0; i < t->count; i++) {                      /* insertion into a sorted array of `max` */
+    for (int i = 0; i < t->count; i++) {                      /* insert into a sorted array of `max` */
         const rating_t *p = &t->players[i];
         int pos = n;
         while (pos > 0 && better(p, out[pos - 1])) pos--;

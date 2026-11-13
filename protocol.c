@@ -15,7 +15,7 @@ void split_verb(char *line, char **verb, char **rest)
     *verb = p;
     while (*p != '\0' && !is_blank(*p)) p++;
     if (*p != '\0') {
-        *p = '\0';                          /* ends the verb */
+        *p = '\0';                          /* end of the verb */
         p++;
     }
     *rest = p;
@@ -41,7 +41,7 @@ int split_args(char *rest, int max_args, int free_text, char **argv)
 
         while (*p != '\0' && !is_blank(*p)) p++;
         if (*p != '\0') {
-            *p = '\0';                                  /* ends this argument */
+            *p = '\0';                                  /* end of this argument */
             p++;
         }
     }
@@ -101,12 +101,12 @@ int format_board(char *out, size_t size, int game_id,const int pits[12], int sco
 
     size_t pos = 0;
     
-    // 1. Debut de la ligne
+    // start of the line
     int n = snprintf(out + pos, size - pos, "EVT BOARD %d", game_id);
     if (n < 0 || (size_t)n >= size - pos)  return -1;
     pos += n;
 
-    // 2. les 12 cases
+    // the 12 pits
 
     for (int i = 0; i < 12; i++) {
 
@@ -115,12 +115,12 @@ int format_board(char *out, size_t size, int game_id,const int pits[12], int sco
         pos += n;
     }
 
-    // 3. les scores et les nom du joueur dont c est le tour
+    // scores and who plays next
     n = snprintf(out + pos, size - pos, " %d %d %s", score1, score2, turn_name);
     if (n < 0 || (size_t)n >= size - pos)  return -1;
     pos += n;
 
-    // tout a tenu 
+    // everything fitted
     return 0;
     
 

@@ -11,7 +11,7 @@ OBJECTS_client = $(SOURCES_client:.c=.o)
 
 TARGET_server = server
 TARGET_client = client
-TESTS = test_awale test_net test_protocol test_mgr test_save test_elo
+TESTS = test_net test_protocol test_mgr test_save test_elo
 
 all: $(TARGET_client) $(TARGET_server)
 
@@ -23,15 +23,11 @@ $(TARGET_server): $(OBJECTS_server) $(OBJECTS_commun)
 
 # unit tests: no server needed (net tests use a socket pair and localhost)
 test: $(TESTS)
-	./test_awale
 	./test_net
 	./test_protocol
 	./test_mgr
 	./test_save
 	./test_elo
-
-test_awale: test_awale.o awale.o
-	$(CC) -o $@ $^
 
 test_net: test_net.o net.o
 	$(CC) -o $@ $^

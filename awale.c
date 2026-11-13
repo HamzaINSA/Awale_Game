@@ -6,17 +6,16 @@
 
 a_game creer_partie(int starting_player , int gameSens){
 
-    // assert verification
+    // check the arguments
 
     assert(gameSens == 1 || gameSens == 0);
     assert(starting_player == 0 || starting_player == 1);
     
 
-    // create the struct 
 
     a_game partie;
 
-    // fill the stage, map with 4 seeds for each case
+    // every pit starts with the same number of seeds
 
     for (int i = 0; i < NOMBRE_CASE; i++) partie.plateau[i] = GRAINE_DEPART;
 
@@ -36,28 +35,26 @@ a_game creer_partie(int starting_player , int gameSens){
 
 RESULTAT_COUP tester_coup(const a_game *game,int joueur, int coup){
 
-    // the game is over so cannot play anymore (checked FIRST, before anything else)
+    // game already over, nothing can be played (checked first)
 
     if (game->statut != EN_COURS) return ERR_PARTIE_TERMINEE;
 
-    // verifier si c est bien a ce joueur de jouer le coup
+    // wrong turn
 
     else if (game->tour != joueur) return ERR_PAS_TON_TOUR;
 
-    // verifier si le coup est bien dans le bon range
-    // (|| and not && : a pit cannot be both < 0 and > 11)
-    // must stay BEFORE any access to game->plateau[coup]
+    // pit must be 0..11, check it before reading plateau[coup]
 
     else if (coup < 0 || coup > 11) return ERR_CASE_HORS_LIMITES;
 
-    // le pit n est pas a moi
+    // pit belongs to the other player
 
     else if ((coup < 6 && joueur == 1) || (coup > 5 && joueur == 0) ) return ERR_CASE_PAS_A_TOI;
 
-    // the pit is empty
+    // nothing to sow
     else if ( game->plateau[coup] == 0) return ERR_CASE_VIDE ; 
     
-    // illegale moove (starve the oppenent)
+    // starvation: if the opponent has no seeds, the move must feed him
     
     int straving_1 = 1, straving_0 = 1;
 
@@ -83,43 +80,43 @@ RESULTAT_COUP tester_coup(const a_game *game,int joueur, int coup){
 
 RESULTAT_COUP jouer_coup(a_game *game,int joueur, int coup){
  
-    RESULTAT_COUP res = tester_coup(game, joueur, coup);   /* called once, result kept */
+    RESULTAT_COUP res = tester_coup(game, joueur, coup);   /* run the checks once */
  
     if (res == COUP_OK){
  
-        /* ---------- sowing ---------- */
+        /* sowing */
         int numSeed = game->plateau[coup];
         int i = coup;
-        game->plateau[coup] = 0;                /* the pit is emptied BEFORE sowing */
+        game->plateau[coup] = 0;                /* the start pit is emptied first */
  
         while (numSeed > 0){
  
-            if (game->sens == 0){               /* indices increasing */
+            if (game->sens == 0){               /* indices go up */
                 i++;
                 if (i > 11) i = 0;
             }
-            else {                              /* indices decreasing */
+            else {                              /* indices go down */
                 i--;
                 if (i < 0) i = 11;
             }
  
-            if (i == coup) continue;            /* starting pit is skipped (12+ seeds) */
+            if (i == coup) continue;            /* skip the start pit (12 seeds or more) */
  
-            game->plateau[i]++;                 /* we add 1 seed */
+            game->plateau[i]++;
             numSeed--;
         }
-        /* here, i is the pit that received the LAST seed */
+        /* i is now the pit of the last seed */
  
         if (joueur == 0) game->tour = 1;
         else game->tour = 0;
  
-        /* ---------- capture ---------- */
-        a_game before = *game;                  /* snapshot: needed to cancel a grand slam */
+        /* capture */
+        a_game before = *game;                  /* copy, to undo a grand slam */
  
         int capture = 1;
         while (capture){
  
-            /* both bounds are needed: going back can leave the board (-1 or 12) */
+            /* check both ends, going back can leave the board */
             int opponent_side = (joueur == 0 && i >= 6 && i <= 11)
                              || (joueur == 1 && i >= 0 && i <= 5);
  
@@ -131,10 +128,10 @@ RESULTAT_COUP jouer_coup(a_game *game,int joueur, int coup){
                 if (game->sens == 0) i--;       /* go back against the sowing direction */
                 else i++;
             }
-            else capture = 0;                   /* first pit that is not 2 or 3: stop */
+            else capture = 0;                   /* not 2 or 3, stop */
         }
  
-        /* grand slam: capturing the WHOLE opponent row is allowed but captures nothing */
+        /* grand slam: taking the whole row is allowed but captures nothing */
         if (game->score_joueurs[joueur] > before.score_joueurs[joueur]){
  
             int row_empty = 1;
@@ -146,7 +143,7 @@ RESULTAT_COUP jouer_coup(a_game *game,int joueur, int coup){
             if (row_empty) *game = before;
         }
  
-        /* ---------- end of game ---------- */
+        /* end of game */
         int nbrSeed0 = 0, nbrSeed1 = 0;         /* seeds left on each side */
  
         for (int k = 0; k < 6; k++) nbrSeed0 += game->plateau[k];
@@ -159,9 +156,8 @@ RESULTAT_COUP jouer_coup(a_game *game,int joueur, int coup){
         }
         else if (coup_restant(game, game->tour) == 1 || nbrSeed0 + nbrSeed1 <= 3){
  
-            /* two possible causes: the player to move has no legal move, OR 3 seeds
-             * or fewer remain on the board (this stops endless cycles).
-             * In both cases each player keeps the seeds on his own side */
+            /* the game also ends if the player to move is stuck or if 3 seeds or fewer are left
+             * (this stops some endless cycles). Each side keeps its own seeds. */
  
             for (int k = 0; k < 6; k++){
                 game->score_joueurs[0] += game->plateau[k];
@@ -187,7 +183,7 @@ RESULTAT_COUP jouer_coup(a_game *game,int joueur, int coup){
 
 int coup_restant(const a_game *game, int joueur){
  
-    // check if evryone has at least 1 seed 
+    // a player with an empty side is stuck
  
     if (joueur == 0 ){
         int empty_0 = 0;
@@ -212,8 +208,8 @@ int coup_restant(const a_game *game, int joueur){
         if (empty_1 == 0) return 1;
     }
  
-    // if not check if the opponent can reach the empty player with at least one seed
-    // does a pit reach the opponent's row ? it depends on the sowing direction (sens)
+    // opponent side empty: stuck unless a pit can reach it
+    // reaching it depends on the sowing direction
  
     if (joueur == 0 ){
  
@@ -224,18 +220,18 @@ int coup_restant(const a_game *game, int joueur){
  
         }
  
-        if (empty_1 == 0) { // dont have seeds so i have to feed him if i cant game is over
+        if (empty_1 == 0) { // the opponent has no seeds, we must feed him or the game ends
  
             int feed = 0;   
  
             for (int i = 0; i < 6; i++){
  
                 if (game->sens == 0){
-                    // indices increasing: n seeds from pit i reach pit i + n, the row starts at 6
+                    // going up: n seeds from pit i reach pit i + n, his row starts at 6
                     if (game->plateau[i] + i >= 6) feed = 1;
                 }
                 else {
-                    // indices decreasing: pit i, i-1, ..., 0 then 11: needs i + 1 seeds to reach pit 11
+                    // going down: pit i, i-1, ... 0 then 11, so i + 1 seeds are needed
                     if (game->plateau[i] > i) feed = 1;
                 }
  
@@ -256,18 +252,18 @@ int coup_restant(const a_game *game, int joueur){
  
         }
  
-        if (empty_0 == 0) { // dont have seeds so i have to feed him if i cant game is over
+        if (empty_0 == 0) { // the opponent has no seeds, we must feed him or the game ends
  
             int feed = 0;   
  
             for (int i = 6; i < 12; i++){
  
                 if (game->sens == 0){
-                    // indices increasing: reaches pit 12 = pit 0 when i + n >= 12
+                    // going up: pit 12 wraps to 0, so i + n >= 12
                     if (game->plateau[i] + i >= 12) feed = 1;
                 }
                 else {
-                    // indices decreasing: needs i - 5 seeds to reach pit 5
+                    // going down: i - 5 seeds are needed to reach pit 5
                     if (game->plateau[i] >= i - 5) feed = 1;
                 }
  

@@ -3,17 +3,17 @@
 
 #include <stddef.h>
 
-/* Text protocol helpers: PURE functions (no socket, no I/O), see PROTOCOL.md.
- * They only cut a line into words and build reply strings. */
+/* Text protocol helpers: pure functions (no socket, no I/O), see protocol.md.
+ * They cut a line into words and build reply strings. */
 
-#define MAX_USERNAME 16         /* PROTOCOL.md section 2 */
-#define MAX_TEXT 400            /* free text (MSG, BIO): 1..400 printable ASCII characters */
-#define MAX_BIO_LINES 10        /* a bio holds at most 10 lines ... */
-#define MAX_BIO_LINE 40         /* ... of 1..40 characters: BIO GET must fit in one 512-byte line */
-#define MAX_FRIENDS 10          /* size of a friend list */
-#define MAX_ARGS 8              /* size of the argv array used by the dispatcher */
+#define MAX_USERNAME 16         /* protocol.md section 2 */
+#define MAX_TEXT 400            /* free text (MSG, BIO): 1 to 400 characters */
+#define MAX_BIO_LINES 10        /* a bio has at most 10 lines... */
+#define MAX_BIO_LINE 40         /* ...of 1 to 40 characters, so BIO GET fits in one 512-byte line */
+#define MAX_FRIENDS 10          /* friend list size */
+#define MAX_ARGS 8              /* size of argv in the dispatcher */
 
-/* error codes of PROTOCOL.md section 6 (the game codes 3xx live in awale.h) */
+/* error codes from protocol.md section 6 (the 3xx game codes are in awale.h) */
 typedef enum {
     PERR_USERNAME_TAKEN   = 101,
     PERR_BIO_FULL         = 105,
@@ -40,55 +40,55 @@ typedef enum {
     PERR_SERVER_FULL      = 501
 } protocol_error_t;
 
-/* Splits `line` (modified in place) into the verb and the rest of the line.
- * Leading spaces/tabs are skipped. Both pointers point INTO `line`.
- * *verb is "" if the line only contains blanks. */
+/* Splits `line` (modified in place) into the verb and the rest.
+ * Leading blanks are skipped. Both pointers point inside `line`.
+ * *verb is "" if the line is only blanks. */
 void split_verb(char *line, char **verb, char **rest);
 
-/* Splits `rest` into at most `max_args` arguments (separated by blanks), stored in argv.
- * If `free_text` is non-zero, the LAST argument (number max_args) keeps the rest of the
- * line verbatim, spaces included (for MSG, BIO ADD ...).
+/* Splits `rest` into at most `max_args` arguments (separated by blanks) stored in argv.
+ * If `free_text` is set, the last argument (number max_args) keeps the rest of the
+ * line as it is, spaces included (MSG, BIO ADD).
  * Returns the number of arguments, or -1 if there are more than max_args. */
 int split_args(char *rest, int max_args, int free_text, char **argv);
 
-/* 1 if `name` is a valid username (1..MAX_USERNAME chars among A-Z a-z 0-9 _ -), else 0. */
+/* 1 if `name` is a valid username (1 to MAX_USERNAME chars from A-Z a-z 0-9 _ -), else 0 */
 int is_valid_username(const char *name);
 
-/* Writes "ERR <code> <message>" into out (truncated if it does not fit). */
+/* Writes "ERR <code> <message>" into out (cut if too long) */
 void format_error(char *out, size_t size, int code);
 
-/* Writes "EVT BOARD ..." into out*/
+/* Writes "EVT BOARD ..." into out */
 int format_board(char *out, size_t size, int game_id,const int pits[12], int score1, int score2, const char *turn_name);
 
-/* Writes "EVT CHALLENGE <from>" into out*/
+/* Writes "EVT CHALLENGE <from>" into out */
 int  format_challenge_evt(char *out, size_t size, const char *name);
 
-/* Writes "EVT REFUSED <username> into out"*/
+/* Writes "EVT REFUSED <username>" into out */
 int format_refused_evt(char *out, size_t size, const char *name);
 
-/* Writes "EVT START <game_id> <player1> <player2> <first_player>" into out*/
+/* Writes "EVT START <game_id> <player1> <player2> <first_player>" into out */
 int format_start(char *out, size_t size, int game_id, const char *name1, const char *name2, const char *first_player);
 
 /* Writes "EVT OVER <game_id> <score1> <score2> <result>" into out.
- * `result` is built by the caller: "WIN <username>" or "DRAW" (ABORT comes with the disconnections).
- * Returns 0, or -1 if it does not fit (out is then still terminated, unless size is 0). */
+ * `result` comes from the caller: "WIN <name>", "DRAW" or "ABORT <name>".
+ * Returns 0, or -1 if it does not fit (out stays terminated unless size is 0). */
 int format_over(char *out, size_t size, int game_id, int score1, int score2, const char *result);
-/* 1 if `s` is a valid free text (1..MAX_TEXT characters, all printable ASCII 0x20-0x7E), else 0. */
+/* 1 if `s` is a valid free text (1 to MAX_TEXT printable ASCII characters), else 0 */
 int is_valid_text(const char *s);
 
 /* Writes "EVT MSG <from> <text>" into out. Returns 0, or -1 if it does not fit
- * (out is then still terminated, unless size is 0). */
+ * (out stays terminated unless size is 0). */
 int format_msg_evt(char *out, size_t size, const char *from, const char *text);
 
-/* 1 if `s` is a valid bio line (1..MAX_BIO_LINE printable ASCII characters, no '|'), else 0. */
+/* 1 if `s` is a valid bio line (1 to MAX_BIO_LINE printable ASCII characters, no '|'), else 0 */
 int is_valid_bio_line(const char *s);
 
-/* Writes "OK BIO <name> <n> <line1>|<line2>|..." into out (just "OK BIO <name> 0" if n is 0).
- * Returns 0, or -1 if it does not fit (out is then still terminated, unless size is 0). */
+/* Writes "OK BIO <name> <n> <line1>|<line2>|..." into out ("OK BIO <name> 0" if n is 0).
+ * Returns 0, or -1 if it does not fit (out stays terminated unless size is 0). */
 int format_bio(char *out, size_t size, const char *name, int n, const char lines[][MAX_BIO_LINE + 1]);
 
-/* Writes "OK FRIEND <n> <name1> <name2> ..." into out (just "OK FRIEND 0" if n is 0).
- * Returns 0, or -1 if it does not fit (out is then still terminated, unless size is 0). */
+/* Writes "OK FRIEND <n> <name1> <name2> ..." into out ("OK FRIEND 0" if n is 0).
+ * Same return values as above. */
 int format_friends(char *out, size_t size, int n, const char names[][MAX_USERNAME + 1]);
 
 #endif

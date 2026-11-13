@@ -27,7 +27,7 @@ int save_format(const saved_game_t *sg, char *out, size_t size)
     return 0;
 }
 
-/* The next line of *text (without its '\n') copied into `line`; 0 if there is none. */
+/* next line of *text (without its '\n') copied into `line`, 0 if there is none */
 static int next_line(const char **text, char *line, size_t size)
 {
     if (**text == '\0') return 0;
@@ -40,7 +40,7 @@ static int next_line(const char **text, char *line, size_t size)
     return 1;
 }
 
-/* "<key> <value>": 1 and a pointer to the value if `line` starts with the key and one space. */
+/* "<key> <value>": pointer to the value if `line` starts with the key and a space, else NULL */
 static const char *value_of(const char *line, const char *key)
 {
     size_t k = strlen(key);
@@ -72,7 +72,7 @@ int save_parse(const char *text, saved_game_t *sg)
     if (sscanf(v, "%d %c", &sg->first, &extra) != 1 || (sg->first != 0 && sg->first != 1)) return -1;
 
     if (!next_line(&text, line, sizeof line)) return -1;
-    if (strcmp(line, "moves") != 0) {                         /* "moves" alone = a game with no move */
+    if (strcmp(line, "moves") != 0) {                         /* "moves" alone means no move */
         if ((v = value_of(line, "moves")) == NULL) return -1;
         while (*v != '\0') {
             char *end;
@@ -95,7 +95,7 @@ int save_parse(const char *text, saved_game_t *sg)
     }
     snprintf(sg->result, sizeof sg->result, "%s", v);
 
-    return *text == '\0' ? 0 : -1;                            /* nothing after the last line */
+    return *text == '\0' ? 0 : -1;                            /* nothing may follow the last line */
 }
 
 int save_write(const char *dir, const saved_game_t *sg, char *path, size_t path_size)

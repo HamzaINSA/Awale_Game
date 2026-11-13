@@ -1,4 +1,4 @@
-/* test_protocol.c - tests of protocol.c (pure functions: no network at all). */
+/* test_protocol.c: tests of protocol.c (pure functions, no network at all). */
 
 #include <stdio.h>
 #include <string.h>
@@ -185,7 +185,7 @@ static void test_start(void){
     printf("format_start_evt\n");
 
 
-    //evrything correct
+    // everything fits
 
 
     char out[256];

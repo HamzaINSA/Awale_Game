@@ -1,0 +1,12 @@
+*.o
+*.d
+/server
+/client
+/test_net
+/test_protocol
+/test_mgr
+/test_save
+/test_elo
+saves/
+.DS_Store
+__pycache__/
