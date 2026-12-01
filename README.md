@@ -1,130 +1,147 @@
-# Awalé en réseau — compilation et lancement
+# Networked Awalé — multiplayer game server and terminal client in C
 
-TP 2/3/4 de programmation réseaux (INSA Lyon, 4IF). Un **serveur** de jeu d'Awalé en C (TCP, plusieurs
-parties simultanées) et un **client** en terminal.
+A TCP game server for **Awalé** (Oware, a traditional African mancala game) written in C, with a
+terminal client. Several games run at the same time on a single-process server built around `select()`.
 
-Deux documents accompagnent le code :
+Built as the network programming lab project (TP 2/3/4) of the 4th year Computer Science program
+(4IF) at INSA Lyon.
 
-| Document | Contenu |
-|---|---|
-| **`README.md`** (ce fichier) | comment compiler et lancer le projet, organisation du code |
-| **`MANUAL.md`** | manuel utilisateur : toutes les fonctionnalités, côté serveur et côté client |
-| `protocol.md` | spécification complète du protocole (référence technique) |
+## Highlights
 
-## 1. Prérequis
+- **Concurrent multiplayer server** in plain C and POSIX sockets: up to 20 connected clients and
+  10 simultaneous games, handled by a single `select()` event loop (no threads, no locks).
+- **Custom text protocol** with requests, `OK`/`ERR` responses and asynchronous `EVT` events, fully
+  specified in [`protocol.md`](protocol.md).
+- **Server-authoritative game logic**: every rule is checked on the server; the client only sends a pit number.
+- **Features beyond the basic game**: private messages, player bios, spectator mode, private mode
+  with friend lists, **Elo ranking**, saved games and **offline replay**.
+- **Tested**: unit tests for the pure modules and an end-to-end Python test suite that opens real TCP
+  connections (including abrupt disconnections and server restarts).
+- No external libraries, no dynamic allocation (fixed-size tables), compiles with `-Wall -Wextra` and no warnings.
 
-- un système POSIX : développé et testé sous **macOS** (compilateur `clang` appelé par `gcc`) ; le code
-  n'utilise que des appels POSIX standard ;
-- un compilateur C (`gcc` ou `clang`) et `make` ;
-- **Python 3** uniquement pour le test de bout en bout `test_srv.py` (pas nécessaire pour compiler ni jouer).
+## Features
 
-Aucune bibliothèque externe : seule la bibliothèque mathématique standard est liée (`-lm`, pour le calcul Elo).
-
-## 2. Compilation
-
-Depuis le dossier du projet :
-
-```bash
-make            # construit les deux programmes : ./server et ./client
-```
-
-Options utiles :
-
-| Commande | Effet |
-|---|---|
-| `make` ou `make all` | compile `server` et `client` (options `-Wall -Wextra -g`, aucun warning attendu) |
-| `make clean` | supprime les fichiers objets (`*.o`, `*.d`) |
-| `make fclean` | `clean` + supprime les exécutables |
-| `make re` | `fclean` puis `all` |
-| `make test` | compile et lance les tests unitaires |
-
-## 3. Lancement
-
-### Serveur
-
-```bash
-./server [port [dossier_de_sauvegarde]]
-```
-
-| Argument | Défaut | Rôle |
+| Feature | Commands | Summary |
 |---|---|---|
-| `port` | `9999` | port TCP d'écoute |
-| `dossier_de_sauvegarde` | `saves` | dossier des parties terminées et du classement Elo (créé si besoin) |
+| **Login and lobby** | `LOGIN`, `LIST`, `WHO`, `QUIT` | log in under a name, see who is online and who is available |
+| **Challenges** | `CHALLENGE`, `ACCEPT`, `REFUSE` | propose a game, accept or refuse it |
+| **Games** | `MOVE` | play a pit; the board is sent to both players after every move; several games at once |
+| **End of game** | (events) | win, draw, or forfeit when a player leaves; abrupt disconnections handled cleanly |
+| **Private messages** | `MSG` | write to another player, in the lobby or during a game |
+| **Bio** | `BIO ADD`, `BIO CLEAR`, `BIO GET` | a short self-introduction other players can read |
+| **Spectator mode** | `GAMES`, `WATCH`, `UNWATCH` | list running games and follow one |
+| **Private mode and friends** | `PRIVATE`, `FRIEND` | restrict your games to your friends |
+| **Elo ranking** | `RANK`, `RATING` (+ `EVT RATING` event) | ratings updated after each game and stored on disk |
+| **Saved games and replay** | (automatic) and `./client --replay <file>` | finished games are saved to text files and can be replayed offline |
 
-Exemples : `./server` (port 9999), `./server 9777`, `./server 9777 mes_parties`. Arrêt : **CTRL-C**.
+## Requirements
+
+- A POSIX system. Developed and tested on **macOS** (`clang` invoked as `gcc`); the code only uses standard POSIX calls.
+- A C compiler (`gcc` or `clang`) and `make`.
+- **Python 3**, only for the end-to-end test `test_srv.py` (not needed to build or play).
+
+No external libraries: only the standard math library is linked (`-lm`, for the Elo computation).
+
+## Build
+
+```bash
+make            # builds both programs: ./server and ./client
+```
+
+| Command | Effect |
+|---|---|
+| `make` or `make all` | builds `server` and `client` (`-Wall -Wextra -g`, no warnings expected) |
+| `make clean` | removes object files (`*.o`, `*.d`) |
+| `make fclean` | `clean` + removes the executables |
+| `make re` | `fclean` then `all` |
+| `make test` | builds and runs the unit tests |
+
+## Run
+
+### Server
+
+```bash
+./server [port [save_directory]]
+```
+
+| Argument | Default | Role |
+|---|---|---|
+| `port` | `9999` | TCP listening port |
+| `save_directory` | `saves` | directory for finished games and the Elo ranking (created if needed) |
+
+Examples: `./server` (port 9999), `./server 9777`, `./server 9777 my_games`. Stop with **CTRL-C**.
 
 ### Client
 
 ```bash
-./client <adresse_ip> <port>          # jouer
-./client --replay <fichier_de_partie> # rejouer hors ligne une partie sauvegardée (sans serveur)
+./client <ip_address> <port>       # play
+./client --replay <game_file>      # replay a saved game offline (no server needed)
 ```
 
-Exemple en local, dans deux terminaux :
+Up to 20 clients can connect at the same time, from the same machine or from another machine using
+the server's IP address. Because the protocol is plain text, `nc 127.0.0.1 9777` can replace the client.
+
+## Quick start (2 minutes)
+
+1. Terminal 1: `./server 9777`
+2. Terminal 2: `./client 127.0.0.1 9777`, then `LOGIN alice`
+3. Terminal 3: `./client 127.0.0.1 9777`, then `LOGIN bob` (alice sees `EVT JOIN bob` appear on its own)
+4. alice: `CHALLENGE bob`; bob: `ACCEPT` — the board is displayed for both players
+5. The player whose turn it is plays `MOVE <pit>` (bob: pits 1 to 6, alice: pits 7 to 12)
+
+## Tests
 
 ```bash
-./server 9777
-./client 127.0.0.1 9777
+make test                       # unit tests: network (line buffer), protocol, tables, save files, Elo
+python3 test_srv.py ./server 9900   # end-to-end test (~1 minute): starts the server itself on port 9900
 ```
 
-Dans le client, taper `LOGIN alice` puis les commandes décrites dans `MANUAL.md`.
-Plusieurs clients peuvent se connecter ensemble (20 au maximum) ; il suffit de lancer `./client` dans
-d'autres terminaux, sur la même machine ou depuis une autre machine avec l'adresse IP du serveur.
-Le protocole étant du texte, `nc 127.0.0.1 9777` peut remplacer le client pour jouer.
+`test_srv.py` opens real TCP connections and runs every scenario: login, challenges, simultaneous
+games, abrupt disconnections, messages, bios, spectators, private mode, saving and replay, Elo
+ranking, server restart. It prints `ALL TESTS PASS` when everything is correct.
 
-## 4. Démarrage rapide (2 minutes)
+## Code organization
 
-1. Terminal 1 : `./server 9777`
-2. Terminal 2 : `./client 127.0.0.1 9777`, puis `LOGIN alice`
-3. Terminal 3 : `./client 127.0.0.1 9777`, puis `LOGIN bob` (alice voit `EVT JOIN bob` apparaître seul)
-4. alice : `CHALLENGE bob` ; bob : `ACCEPT` : le plateau s'affiche chez les deux
-5. celui dont c'est le tour joue `MOVE <case>` (bob : cases 1 à 6, alice : cases 7 à 12)
+Each module has a single responsibility and only depends on lower-level modules:
 
-## 5. Tests
-
-```bash
-make test                        # tests unitaires : réseau (tampon de lignes), protocole, tables, sauvegarde, Elo
-python3 test_srv.py ./server 9900   # test de bout en bout (~1 minute) : lance lui-même le serveur sur le port 9900
-```
-
-`test_srv.py` ouvre de vraies connexions TCP et déroule tous les scénarios : connexion, défis, parties
-simultanées, déconnexions brutales, messages, bios, spectateurs, mode privé, sauvegarde et rejeu, classement
-Elo, redémarrage du serveur. Il affiche `ALL TESTS PASS` si tout est correct.
-
-## 6. Organisation du code
-
-Chaque module a un rôle unique et ne connaît que ceux qui lui sont inférieurs :
-
-| Fichiers | Rôle |
+| Files | Role |
 |---|---|
-| `awale.c/.h` | **règles du jeu pures** : plateau, légalité des coups, semis, captures, fin de partie. Aucun réseau. |
-| `net.c/.h` | **réseau** : création des sockets, envoi d'une ligne, découpage du flux TCP en lignes (`line_buf_t`). Ne connaît ni le jeu ni les commandes. |
-| `protocol.c/.h` | **protocole** : fonctions **pures** (aucune E/S) qui découpent une ligne en mots, valident les noms et textes, fabriquent les réponses (`format_board`, `format_over`…). |
-| `client_mgr.c/.h` | table des **clients connectés** (20 emplacements fixes) : état, nom, défis en attente, bio, amis, partie suivie. |
-| `game_mgr.c/.h` | table des **parties en cours** (10 emplacements fixes) : joueurs, coups joués. |
-| `save.c/.h` | **sauvegarde** d'une partie terminée dans un fichier texte, lecture stricte et **rejeu**. |
-| `elo.c/.h` | **classement Elo** : formule, table des joueurs notés, fichier `ratings.txt`. |
-| `server.c` | boucle `select()`, table des commandes, une fonction `cmd_xxx` par commande. |
-| `client.c` | boucle `select()` sur le clavier et la socket, affichage du plateau, mode `--replay`. |
+| `awale.c/.h` | pure game rules: board, move legality, sowing, captures, end of game. No networking. |
+| `net.c/.h` | networking: socket creation, sending a line, splitting the TCP stream into lines (`line_buf_t`). Knows nothing about the game or the commands. |
+| `protocol.c/.h` | protocol: pure functions (no I/O) that split a line into words, validate names and texts, and build responses (`format_board`, `format_over`…). |
+| `client_mgr.c/.h` | table of connected clients (20 fixed slots): state, name, pending challenges, bio, friends, watched game. |
+| `game_mgr.c/.h` | table of running games (10 fixed slots): players, moves played. |
+| `save.c/.h` | saving a finished game to a text file, strict parsing and replay. |
+| `elo.c/.h` | Elo ranking: formula, table of rated players, `ratings.txt` file. |
+| `server.c` | `select()` loop, command table, one `cmd_xxx` function per command. |
+| `client.c` | `select()` loop on the keyboard and the socket, board rendering, `--replay` mode. |
 
-### Choix techniques
+## Design choices
 
-- **Un seul processus, une boucle `select()`** : pas de threads, donc pas de verrous ni de courses entre
-  clients. Suffisant pour 20 clients. Un client qui part est seulement **marqué** « mort » pendant la boucle et
-  retiré après, pour ne jamais modifier la table qu'on est en train de parcourir.
-- **Protocole texte, une ligne par message** (`\n`). TCP est un flux d'octets sans frontières de messages :
-  un tampon par client découpe sur `\n` (une lecture peut apporter plusieurs lignes ou une demi-ligne). Le texte
-  permet de tout tester avec `nc` et de déboguer en lisant les lignes.
-- **Trois familles de messages** : requêtes (client → serveur), réponses `OK`/`ERR` (une par requête) et
-  événements `EVT` (envoyés sans qu'on les demande). C'est pour recevoir les événements en temps réel que le
-  client écoute le clavier **et** la socket.
-- **Le serveur est la seule autorité** : toutes les règles sont vérifiées côté serveur (`awale.c`) ; le client
-  n'envoie qu'un numéro de case.
-- **Tables de taille fixe, pas de `malloc`** : 20 clients, 10 parties, 100 joueurs notés. Pas de fuite mémoire
-  possible, comportement prévisible quand c'est plein (`ERR 501 server full`).
-- **Fonctions pures** (`protocol.c`, `elo.c`, `save.c`) : testables sans réseau ; elles sont couvertes par des
-  tests unitaires, le reste par `test_srv.py`.
-- **Vérification avant action** : chaque commande est contrôlée dans l'ordre état du client, arguments, puis
-  règles du jeu, avec un code d'erreur précis (`protocol.md` ).
-- **Écritures sûres** : le classement est écrit dans un fichier temporaire puis renommé ; un fichier de
-  classement invalide empêche le serveur de démarrer au lieu d'être écrasé.
+- **One process, one `select()` loop**: no threads, so no locks and no races between clients. Enough
+  for 20 clients. A client that leaves is only marked "dead" during the loop and removed afterwards,
+  so the table being iterated is never modified.
+- **Text protocol, one line per message (`\n`)**: TCP is a byte stream with no message boundaries, so a
+  per-client buffer splits on `\n` (one read can bring several lines or half a line). Plain text makes
+  everything testable with `nc` and easy to debug.
+- **Three message families**: requests (client → server), `OK`/`ERR` responses (one per request) and
+  `EVT` events (sent unsolicited). The client listens to both the keyboard and the socket so events
+  arrive in real time.
+- **The server is the only authority**: all rules are checked server-side (`awale.c`); the client only sends a pit number.
+- **Fixed-size tables, no `malloc`**: 20 clients, 10 games, 100 rated players. No memory leaks possible,
+  and predictable behavior when full (`ERR 501 server full`).
+- **Pure functions** (`protocol.c`, `elo.c`, `save.c`): testable without the network; covered by unit
+  tests, the rest by `test_srv.py`.
+- **Validate before acting**: each command is checked in order — client state, arguments, then game
+  rules — with a precise error code (see [`protocol.md`](protocol.md)).
+- **Safe writes**: the ranking is written to a temporary file and then renamed; an invalid ranking file
+  prevents the server from starting instead of being overwritten.
+
+## Documentation
+
+| Document | Content |
+|---|---|
+| `README.md` (this file) | overview, build and run instructions, code organization |
+| [`MANUAL.md`](MANUAL.md) | user manual: every feature, server side and client side (in French) |
+| [`protocol.md`](protocol.md) | full protocol specification (in French) |
+| [`DEMO.md`](DEMO.md) | 10-minute demo walkthrough of every feature (in French) |
